@@ -16,7 +16,8 @@ import java.util.Map;
  * schema（db/schema.sql）的列与这里的 {@code fields} 必须逐列一致，由 RegistrySchemaConsistencyTest 守护。
  *
  * <p>{@code options} 取值约定（T4 读取）：{@code stock_status}、{@code exchanges}、{@code freq}、
- * {@code codeSource}、{@code param}、{@code paramSrc}、{@code indexCodeLoop}、{@code dedup}、
+ * {@code codeSource}（{@code index_basic} / {@code sw_industry} / {@code core_index}=核心宽基+申万一级）、
+ * {@code param}、{@code paramSrc}、{@code indexCodeLoop}、{@code dedup}、
  * {@code special}、{@code disabledReason}；无特殊标记为不可变空 Map。
  */
 public final class TushareTableRegistry {
@@ -137,7 +138,9 @@ public final class TushareTableRegistry {
                 "ts_code",
                 "价格=元",
                 "ts_code,trade_date,pre_close,up_limit,down_limit",
-                Map.of()));
+                // 单月 ≈ 5300 股 × 21 交易日 ≈ 11 万行，超过 Tushare offset≤100000 上限，
+                // 拉取时按 8 天小片切分（见 IngestJobService monthSlicesOffsetGuard）
+                Map.of("special", "month_slices_offset_guard")));
         defs.add(def(
                 "stock_weekly_quote",
                 "stk_weekly_monthly",
@@ -375,7 +378,9 @@ public final class TushareTableRegistry {
                 "ts_code",
                 "float_share=股 float_ratio=%",
                 "ts_code,ann_date,float_date,float_share,float_ratio,holder_name,share_type",
-                Map.of()));
+                // 实测 202110 单月 10.4 万行、202103 8.4 万行，超 Tushare offset≤100000 上限，
+                // 拉取时按 8 天小片切分（同 stk_limit，见 IngestJobService monthSlicesOffsetGuard）
+                Map.of("special", "month_slices_offset_guard")));
         defs.add(def(
                 "pledge_stat",
                 "pledge_stat",
@@ -515,7 +520,8 @@ public final class TushareTableRegistry {
                 "ts_code",
                 "vol=手 amount=千元 点位（实测与 daily 同口径）",
                 "ts_code,trade_date,close,open,high,low,pre_close,change,pct_chg,vol,amount",
-                Map.of("codeSource", "index_basic")));
+                // 全市场指数 1.2w+ 只逐只拉日线会产生千万级行，个人单库只保留核心宽基 + 申万一级
+                Map.of("codeSource", "core_index")));
         defs.add(def(
                 "index_weight",
                 "index_weight",
@@ -529,7 +535,9 @@ public final class TushareTableRegistry {
                 "index_code",
                 "weight=%",
                 "index_code,con_code,trade_date,weight",
-                Map.of("codeSource", "sw_industry", "param", "index_code")));
+                // 实测 SW 行业指数（801xxx.SI）在 index_weight 无数据，仅宽基/中证系列有权重，
+                // 与 index_daily 同源收窄为 core_index；000001.SH 5 年 ≈ 16 万行超 offset≤100000，按年切片
+                Map.of("codeSource", "core_index", "param", "index_code")));
         defs.add(def(
                 "sw_industry",
                 "index_classify",

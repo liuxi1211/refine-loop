@@ -89,6 +89,9 @@ CREATE TABLE IF NOT EXISTS daily (
   amount DECIMAL(24,4) NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uk_daily ON daily (ts_code, trade_date);
+-- 质量门/就绪门每日按 trade_date COUNT（quality/ready 双门），唯一键前缀是 ts_code 无法支撑，
+-- 缺此索引在数百万行后每次检查都全表扫
+CREATE INDEX IF NOT EXISTS idx_daily_trade_date ON daily (trade_date);
 
 
 -- adj_factor（api=adj_factor，行情）
@@ -99,6 +102,8 @@ CREATE TABLE IF NOT EXISTS adj_factor (
   adj_factor DECIMAL(20,4) NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uk_adj_factor ON adj_factor (ts_code, trade_date);
+-- 同 daily：按 trade_date 的当日行数检查需要独立索引
+CREATE INDEX IF NOT EXISTS idx_adj_factor_trade_date ON adj_factor (trade_date);
 
 
 -- daily_basic（api=daily_basic，行情）

@@ -132,11 +132,10 @@ Tushare 对每个接口按**自然分钟**或**自然天**限制调用次数，�
 - 每请求一页都算一次调用（分页会放大调用次数）。
 - 单次 `limit` 尽量放大（如 5000），用更少的请求覆盖更多数据。
 
-本项目实测限流值见附录 B。特殊注意：
+限流模型与实测值见附录 B（账户级频次，非按接口）。特殊注意：
 
 - `report_rc`：试用档每天 10 次，且隐藏 **1 次/分钟** 限制，翻到第二页会立即 `40203`。
-- `fina_indicator`：项目原漏配限流（只靠 30 并发兜底），T3 已按 **150 次/分钟**补配置（见附录 B）。
-- `share_float`、`pledge_stat`、`pledge_detail`、`repurchase`：60 次/分钟，是全项目最低档。
+- 2026-11-29 起限流统一按 2000 积分档账户频次 180 次/分钟（官方 200 留余量），不再按接口分档；详见附录 B 修正说明。
 
 ### 3.2 分页的三种模式
 
@@ -207,7 +206,7 @@ HTTP 拉取与数据库写入要解耦：
 | 策略 | 适用接口 | 全量起点 | 增量起点 |
 |---|---|---|---|
 | 一次性全量 | `stock_basic`、`index_basic`、`index_classify`、`index_member_all`（按 L1 行业代码循环） | — | 每次全量覆盖 |
-| per-stock | 财务表（含 `fina_mainbz` 单股全历史）、`pledge_detail`、`top10_*`、`stk_holdernumber`、`dividend`、`stk_holdertrade` | `19901219` | 各自 `MAX(ann_date)` / 近 1 年 |
+| per-stock | 财务表（含 `fina_mainbz` 单股全历史）、`pledge_detail`、`top10_*`、`stk_holdernumber`、`dividend`、`stk_holdertrade` | `19901219` | 各自 `MAX(ann_date)` / 近 1 年；**自动增量**（不显式传起点）时含 `ann_date` 列的表走公告日窗口全市场区间（见 §5.2 各表「拉取方式」），调用数从 ~5000/表降到个位数 |
 | per-trade-date | `daily`、`adj_factor`、`daily_basic`、`moneyflow`、`top_list`、`top_inst`、`block_trade`、`hk_hold`（本项目已停用每日作业）、`margin`、`margin_detail` | `19901219` | `MAX(trade_date)`；空表回退 `incremental-fallback-days`（默认 365 天） |
 | per-month | `stk_limit`、`stk_weekly_monthly`、`share_float`（全量）、`repurchase`（全量）、`suspend_d` | `19901219` / 业务起点 | `MAX(trade_date/ann_date)` |
 | per-period / 公告日 | `disclosure_date`、`pledge_stat`、`report_rc`、`dividend`（补录）、`share_float`（增量） | `19901219` / `2015` | `MAX(end_date)` / `MAX(ann_date)` / `MAX(report_date)` |
@@ -371,10 +370,10 @@ HTTP 拉取与数据库写入要解耦：
 | 用途 | 每日涨跌停价 |
 | 查询参数 | `ts_code`、`trade_date`、`start_date`、`end_date`、`offset`、`limit` |
 | 关键返回字段 | `ts_code`、`trade_date`、`pre_close`、`up_limit`、`down_limit`（元） |
-| 拉取方式 | **按月窗口**范围查询 + 5000/页 + 最多 100 页 |
+| 拉取方式 | 按月窗口范围查询 + 5000/页；**单月行数（~5300 股 × 21 交易日 ≈ 11 万）会超 Tushare offset≤100000 上限，月窗口内按 8 天小片切分拉取**（2026-11-29 实测修正，注册表 special=month_slices_offset_guard） |
 | 幂等键 | `(ts_code, trade_date)` |
 | 频控 | 180 次/分钟 |
-| 注意 | 每日数据稀疏，按日查询会产生大量空请求；按月聚合最省配额；使用 upsert 保证可重跑 |
+| 注意 | 每日数据稀疏，按日查询会产生大量空请求；按月聚合最省配额但必须切片；使用 upsert 保证可重跑 |
 
 #### `stk_weekly_monthly` → `stock_weekly_quote` / `stock_monthly_quote`
 
@@ -397,7 +396,7 @@ HTTP 拉取与数据库写入要解耦：
 | 用途 | 分红送股 |
 | 查询参数 | `ts_code`、`ann_date`、`start_date`、`end_date`、`record_date`、`ex_date`、`imp_ann_date` |
 | 关键返回字段 | `end_date`、`ann_date`、`div_proc`、`stk_div`、`stk_bo_rate`、`stk_co_rate`、`cash_div`、`cash_div_tax`、`record_date`、`ex_date`、`pay_date`、`div_listdate`、`base_date`、`base_share` |
-| 拉取方式 | 全量 per-stock；增量 per-stock 从各自 `MAX(ann_date)` 起；补录按公告日逐日全市场 |
+| 拉取方式 | 全量 per-stock；**自动增量**（不显式传起点）按公告日窗口 `ann_date ∈ [MAX(ann_date), today]` 全市场一次区间拉取（2026-11-29 起，避免 5925 股 × 1 调用/天）；显式传起点仍 per-stock；补录按公告日逐日全市场 |
 | 幂等键 | `(ts_code, end_date, ann_date)` |
 | 频控 | 180 次/分钟 |
 | 注意 | 公告稀疏，逐公告日要跳过空日；per-stock 与按公告日两条路径参数语义不同，不要混用 |
@@ -409,7 +408,7 @@ HTTP 拉取与数据库写入要解耦：
 | 用途 | 财务指标 |
 | 查询参数 | `ts_code`、`start_date`、`end_date` |
 | 关键返回字段 | `ann_date`、`end_date`、`roe`、`roa`、`grossprofit_margin`、`netprofit_margin`、`dt_netprofit_yoy`、`or_yoy`（营收同比）、`debt_to_assets`、`dt_eps_yoy`（EPS 同比） |
-| 拉取方式 | per-stock 区间；全量 `19901219` 起，增量从各自 `MAX(ann_date)` 起（空表近 1 年） |
+| 拉取方式 | per-stock 区间；全量 `19901219` 起；**自动增量**（不显式传起点）按公告日窗口 `ann_date ∈ [MAX(ann_date), today]` 全市场一次拉取（2026-11-29 起）；显式传起点仍 per-stock |
 | 幂等键 | `(ts_code, end_date)` |
 | 频控 | **150 次/分钟**（原未配置，T3 已补） |
 | 注意 | 实测 `revenue_yoy`/`eps_yoy` 两字段不存在，已改用 `or_yoy`/`dt_eps_yoy`；并发建议 ≤30；本项目只取 11 个核心指标，需要更多指标时扩展 `fields` |
@@ -421,7 +420,7 @@ HTTP 拉取与数据库写入要解耦：
 | 用途 | 利润表 / 资产负债表 / 现金流量表 |
 | 查询参数 | `ts_code`、`ann_date`、`start_date`、`end_date`、`report_type`、`comp_type` |
 | 关键返回字段 | 见附录 A（官方全量：`income` 94 列 / `balancesheet` 158 列 / `cashflow` 97 列）；含 `ann_date`、`f_ann_date`、`end_date`、`report_type`、`comp_type`、`end_type`、各科目金额、`update_flag` |
-| 拉取方式 | per-stock 区间；全量 `19901219` 起，增量从各自 `MAX(ann_date)` 起（空表近 1 年） |
+| 拉取方式 | per-stock 区间；全量 `19901219` 起；**自动增量**（不显式传起点）按公告日窗口 `ann_date ∈ [MAX(ann_date), today]` 全市场一次拉取（2026-11-29 起）；显式传起点仍 per-stock |
 | 幂等键 | `(ts_code, end_date, report_type)` |
 | 频控 | 各 200 次/分钟 |
 | 注意 | 同一报告期会返回多条（更正），必须去重保留 `ann_date` 最新；`report_type` 1=合并、2=单季合并、3=调整单季、4=调整合并、5=调整前、6=调整后；`comp_type` 1=一般工商、2=证券、3=保险、4=银行；金额单位元 |
@@ -656,10 +655,10 @@ HTTP 拉取与数据库写入要解耦：
 | 用途 | 指数日线 |
 | 查询参数 | `ts_code`、`start_date`、`end_date`、`offset`、`limit` |
 | 关键返回字段 | `trade_date`、`close/open/high/low/pre_close/change/pct_chg`、`vol`、`amount` |
-| 拉取方式 | per-index 区间；每个指数 5000/页，最多 10 页 |
+| 拉取方式 | per-index 区间；指数代码源 = `core_index`（7 只核心宽基 + 申万一级行业指数，约 38 只）；每个指数 5000/页，最多 10 页 |
 | 幂等键 | `(ts_code, trade_date)` |
 | 频控 | 500 次/分钟 |
-| 注意 | 单指数 30 年约 7500 行需分页；全量起始取 `index_basic.base_date`；实测 `vol`=手、`amount`=千元，与 `daily` 同口径，落库不换算 |
+| 注意 | 全市场指数 1.2w+ 只逐只拉日线会产生千万级行，2026-11-29 起代码源收窄为 `core_index`（注册表 `codeSource=core_index`）；单指数 30 年约 7500 行需分页；实测 `vol`=手、`amount`=千元，与 `daily` 同口径，落库不换算 |
 
 #### `index_weight` → `index_weight`
 
@@ -783,7 +782,7 @@ HTTP 拉取与数据库写入要解耦：
 11. 记录拉取日志：任务 ID、表、类型、状态、耗时、成功行数、错误摘要（错误摘要脱敏且 ≤1024 字符）。
 12. 验收：用 curl/HTTP 客户端跑单接口 → 跑增量 → 跑全量 → 校验行数、最新日期、主键重复、单位口径。
 
-**初始全量回填规模参考**（按附录 B 限流约束估算）：`daily`/`daily_basic`/`adj_factor` 等按日全市场表约 30~60 分钟；`fina_indicator` per-stock 约 35 分钟；`pledge_detail`、`stk_holdernumber` 等低频 per-stock 表各 30~90 分钟。全量回填总计约 **3~5 小时**，首次部署建议分晚执行，逐表进度记录于 `ingest_log`；未完成回填前流水线 S0 数据门会正常拦截，属预期行为。
+**初始全量回填规模参考**（按限流估算，2000 积分档 180 次/分钟）：`daily`/`daily_basic`/`adj_factor` 等按日全市场表约 10~15 分钟；per-stock 财务/股东表各约 33 分钟（5925 股 × 1 调用，`pledge_detail` 同速）；全量回填总计约 **10~12 小时**（交易类只拉近 5 年的口径），建议分晚执行，逐表进度记录于 `ingest_log`；未完成回填前流水线 S0 数据门会正常拦截，属预期行为。
 
 **自查清单**
 
@@ -857,7 +856,12 @@ HTTP 拉取与数据库写入要解耦：
 
 ## 附录 B：限流参考值
 
-> 下表为 Tushare 官方限流参考值（次/分钟）。项目实际配置见 `src/main/resources/ratelimit.yml`，已在官方值上留 **10%~25% 余量**：`daily` 500→400、`adj_factor` 200→160、`share_float`/`pledge_stat`/`pledge_detail`/`repurchase` 60→48、`report_rc` 1→1、`fina_indicator` 150（原未配置，已补）；其余按同比例折算，全部可在配置文件调整、重启生效。
+> **2026-11-29 修正**：官方限流实为**账户级频次**，不按接口分别限——《积分频次表》（https://tushare.pro/document/1?doc_id=290）：
+> **120 积分 50 次/分钟（每天 8000 次）；2000+ 积分 200 次/分钟（每 API 每天 10 万次）；5000+ 积分 500 次/分钟（常规数据无总量上限）；10000+ 特色数据 300 次/分钟**。
+> 接口文档（如 doc_id=110）所写「单次最大 1000」是**单次请求行数上限**（分页大小），不是限速。
+> 下表旧值是按接口建模的过时参考，已被 `ratelimit.yml` 的账户级统一配置取代：本项目按 **2000 积分档统一 180 次/分钟**（200 留 10% 余量），
+> 作业队列串行执行（同一时间只跑一张表），按接口配 ≈ 按账户配；`report_rc` 例外保留 1 次/分钟（试用档自身约束）。
+> 若升级 5000 积分档，`ratelimit.yml` 统一改 450 即可。
 
 | api_name | 次/分钟 | api_name | 次/分钟 |
 |---|---|---|---|

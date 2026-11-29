@@ -248,6 +248,49 @@ class IngestJobServiceTest {
     }
 
     @Test
+    void finaIndicator自动增量走公告日窗口全市场区间() {
+        // 预置已入库的最新公告日 20260430：自动 INCR 应按 ann_date 窗口一次拉取，而不是逐股票 5000+ 调用
+        jdbc.update("""
+                INSERT INTO fina_indicator (ts_code, ann_date, end_date, roe) VALUES ('000001.SZ', '20260430', '20260331', 12.5)
+                """);
+        rebindClient();
+        String fields = "ts_code,ann_date,end_date,roe,roa,grossprofit_margin,netprofit_margin,"
+                + "dt_netprofit_yoy,or_yoy,debt_to_assets,dt_eps_yoy";
+        server.expect(requestTo(URL))
+                .andExpect(content().string(containsString("\"start_date\":\"20260430\"")))
+                .andExpect(content().string(containsString("\"end_date\":\"20261124\"")))
+                .andExpect(content().string(not(containsString("\"ts_code\":\""))))
+                .andRespond(withSuccess(TushareMockResponses.ok(fields, TushareMockResponses.rows(
+                        new Object[]{"000002.SZ", "20260510", "20260331", 9.1, 4.0, 28.0, 9.0, 7.0, 6.0, 40.0, 5.5})),
+                        JSON));
+
+        IngestJobResult result = jobService.runJob(def("fina_indicator"), IngestJobService.JOB_INCR, null, null,
+                "RUN-ANN");
+        assertThat(result.status()).isEqualTo("SUCCESS");
+        assertThat(result.rowsWritten()).isEqualTo(1);
+        assertThat(count("fina_indicator")).isEqualTo(2);
+        server.verify();
+    }
+
+    @Test
+    void finaIndicator显式起点仍走逐股票() {
+        seedStockBasic("000001.SZ");
+        String fields = "ts_code,ann_date,end_date,roe,roa,grossprofit_margin,netprofit_margin,"
+                + "dt_netprofit_yoy,or_yoy,debt_to_assets,dt_eps_yoy";
+        server.expect(requestTo(URL))
+                .andExpect(content().string(containsString("\"ts_code\":\"000001.SZ\"")))
+                .andRespond(withSuccess(TushareMockResponses.ok(fields, TushareMockResponses.rows(
+                        new Object[]{"000001.SZ", "20260430", "20260331", 12.5, 5.1, 30.2, 10.1, 8.8, 7.7, 45.0, 6.6})),
+                        JSON));
+
+        IngestJobResult result = jobService.runJob(def("fina_indicator"), IngestJobService.JOB_INCR, "20200101",
+                "20261231", "RUN-EXPLICIT");
+        assertThat(result.status()).isEqualTo("SUCCESS");
+        assertThat(count("fina_indicator")).isEqualTo(1);
+        server.verify();
+    }
+
+    @Test
     void finaMainbz改为perStock全历史不带日期参数() {
         seedStockBasic("600519.SH");
         String fields = "ts_code,end_date,bz_item,bz_code,bz_sales,bz_profit,bz_cost,curr_type,update_flag";
@@ -354,6 +397,52 @@ class IngestJobServiceTest {
         // MAX_PAGES=1：即使首页是满页也不翻第二页
         assertThat(result.rowsFetched()).isEqualTo(3000);
         assertThat(count("report_rc")).isEqualTo(3000);
+        server.verify();
+    }
+
+    @Test
+    void stkLimit单月窗口切8天小片避开offset上限() {
+        String fields = "ts_code,trade_date,pre_close,up_limit,down_limit";
+        // 2026-01 会被切成 1-8 / 9-16 / 17-24 / 25-31 四片，每片带独立日期窗口
+        String[] sliceStarts = {"20260101", "20260109", "20260117", "20260125"};
+        String[] sliceEnds = {"20260108", "20260116", "20260124", "20260131"};
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            server.expect(requestTo(URL))
+                    .andExpect(content().string(containsString("\"start_date\":\"" + sliceStarts[idx] + "\"")))
+                    .andExpect(content().string(containsString("\"end_date\":\"" + sliceEnds[idx] + "\"")))
+                    .andRespond(withSuccess(TushareMockResponses.ok(fields, TushareMockResponses.rows(
+                            new Object[]{"000001.SZ", sliceStarts[idx], 10.0, 11.0, 9.0})), JSON));
+        }
+
+        IngestJobResult result = jobService.runJob(def("stock_stk_limit"), IngestJobService.JOB_BACKFILL,
+                "20260101", "20260131", "RUN-SLICE");
+        assertThat(result.status()).isEqualTo("SUCCESS");
+        assertThat(count("stock_stk_limit")).isEqualTo(4);
+        server.verify();
+    }
+
+    @Test
+    void shareFloat同走8天切片避开offset上限() {
+        // 202110 实测单月 10.4 万行超 Tushare offset≤100000，share_float 与 stk_limit 同用
+        // month_slices_offset_guard：2026-01 切 1-8 / 9-16 / 17-24 / 25-31 四片
+        String fields = "ts_code,ann_date,float_date,float_share,float_ratio,holder_name,share_type";
+        String[] sliceStarts = {"20260101", "20260109", "20260117", "20260125"};
+        String[] sliceEnds = {"20260108", "20260116", "20260124", "20260131"};
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            server.expect(requestTo(URL))
+                    .andExpect(content().string(containsString("\"start_date\":\"" + sliceStarts[idx] + "\"")))
+                    .andExpect(content().string(containsString("\"end_date\":\"" + sliceEnds[idx] + "\"")))
+                    .andRespond(withSuccess(TushareMockResponses.ok(fields, TushareMockResponses.rows(
+                            new Object[]{"000001.SZ", sliceStarts[idx], sliceStarts[idx], 100.0, 1.0,
+                                    "张三", "S"})), JSON));
+        }
+
+        IngestJobResult result = jobService.runJob(def("share_float"), IngestJobService.JOB_BACKFILL,
+                "20260101", "20260131", "RUN-SF-SLICE");
+        assertThat(result.status()).isEqualTo("SUCCESS");
+        assertThat(count("share_float")).isEqualTo(4);
         server.verify();
     }
 

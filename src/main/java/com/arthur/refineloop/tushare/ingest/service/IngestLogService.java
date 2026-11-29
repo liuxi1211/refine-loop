@@ -81,6 +81,15 @@ public class IngestLogService implements IngestLogQueryService {
         mapper.updateById(patch);
     }
 
+    /** 长作业运行中的进度快照（仅行数，不改状态；供前端轮询看到实时进度而不是恒 0）。 */
+    public void updateProgress(long id, long rowsFetched, long rowsWritten) {
+        IngestLogEntity patch = new IngestLogEntity();
+        patch.setId(id);
+        patch.setRowsFetched(rowsFetched);
+        patch.setRowsWritten(rowsWritten);
+        mapper.updateById(patch);
+    }
+
     public void markSuccess(long id, long rowsFetched, long rowsWritten, LocalDateTime startTime,
                             LocalDateTime endTime) {
         IngestLogEntity patch = new IngestLogEntity();

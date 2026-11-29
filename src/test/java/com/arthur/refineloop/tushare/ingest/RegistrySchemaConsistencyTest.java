@@ -117,9 +117,9 @@ class RegistrySchemaConsistencyTest {
         assertThat(TushareTableRegistry.byTable("stock_monthly_quote").options())
                 .containsEntry("freq", "month");
         assertThat(TushareTableRegistry.byTable("index_weight").options())
-                .containsEntry("codeSource", "sw_industry");
+                .containsEntry("codeSource", "core_index");
         assertThat(TushareTableRegistry.byTable("index_daily").options())
-                .containsEntry("codeSource", "index_basic");
+                .containsEntry("codeSource", "core_index");
         assertThat(TushareTableRegistry.byTable("income").options())
                 .containsEntry("dedup", "keep_latest_ann_date");
         assertThat(TushareTableRegistry.byTable("sw_industry").options())

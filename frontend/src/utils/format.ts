@@ -126,3 +126,9 @@ export function todayStamp(): string {
   const d = new Date()
   return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`
 }
+
+/** 距今 years 年前的本地日期 yyyyMMdd（回填范围预设用） */
+export function yearsAgoStamp(years: number): string {
+  const d = new Date()
+  return `${d.getFullYear() - years}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`
+}

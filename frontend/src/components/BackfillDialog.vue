@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue'
 import { useTablesStore } from '../stores/tables'
 import { useUiStore } from '../stores/ui'
-import { todayStamp } from '../utils/format'
+import { todayStamp, yearsAgoStamp } from '../utils/format'
 import BaseModal from './BaseModal.vue'
 
 const props = defineProps<{
@@ -15,21 +15,42 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: boolean): void }>()
 const tables = useTablesStore()
 const ui = useUiStore()
 
-const mode = ref<'all' | 'range'>('all')
-const start = ref('19901219')
+type RangePreset = 'y1' | 'y3' | 'y5' | 'all'
+const RANGE_PRESETS: Array<{ key: RangePreset; label: string; start: string | null }> = [
+  { key: 'y1', label: '近 1 年', start: null },
+  { key: 'y3', label: '近 3 年', start: null },
+  { key: 'y5', label: '近 5 年（推荐）', start: null },
+  { key: 'all', label: '全部历史（19901219 起）', start: '19901219' }
+]
+
+const mode = ref<RangePreset>('y5')
+const start = ref(yearsAgoStamp(5))
 const end = ref(todayStamp())
 const submitting = ref(false)
+
+function presetStart(key: RangePreset): string {
+  if (key === 'y1') return yearsAgoStamp(1)
+  if (key === 'y3') return yearsAgoStamp(3)
+  if (key === 'y5') return yearsAgoStamp(5)
+  return '19901219'
+}
 
 watch(
   () => props.modelValue,
   (open) => {
     if (!open) return
-    mode.value = 'all'
-    start.value = '19901219'
+    mode.value = 'y5'
+    start.value = yearsAgoStamp(5)
     end.value = todayStamp()
     submitting.value = false
   }
 )
+
+function pickPreset(key: RangePreset) {
+  mode.value = key
+  start.value = presetStart(key)
+  end.value = todayStamp()
+}
 
 function close() {
   emit('update:modelValue', false)
@@ -37,19 +58,16 @@ function close() {
 
 async function submit() {
   if (submitting.value) return
-  if (mode.value === 'range') {
-    if (!/^\d{8}$/.test(start.value.trim()) || !/^\d{8}$/.test(end.value.trim())) {
-      ui.pushToast('err', '开始/结束日期应为 yyyyMMdd（如 19901219）')
-      return
-    }
-    if (start.value.trim() > end.value.trim()) {
-      ui.pushToast('err', '开始日期不能晚于结束日期')
-      return
-    }
+  if (!/^\d{8}$/.test(start.value.trim()) || !/^\d{8}$/.test(end.value.trim())) {
+    ui.pushToast('err', '开始/结束日期应为 yyyyMMdd（如 20201201）')
+    return
+  }
+  if (start.value.trim() > end.value.trim()) {
+    ui.pushToast('err', '开始日期不能晚于结束日期')
+    return
   }
   submitting.value = true
-  const range =
-    mode.value === 'range' ? { start: start.value.trim(), end: end.value.trim() } : {}
+  const range = { start: start.value.trim(), end: end.value.trim() }
   const ok = await tables.backfillTable(props.table, range)
   submitting.value = false
   if (ok) close()
@@ -65,18 +83,25 @@ async function submit() {
     <div class="field">
       <label>回填范围</label>
       <div class="seg">
-        <button :class="{ on: mode === 'all' }" @click="mode = 'all'">全部历史（19901219 起）</button>
-        <button :class="{ on: mode === 'range' }" @click="mode = 'range'">指定日期范围</button>
+        <button
+          v-for="preset in RANGE_PRESETS"
+          :key="preset.key"
+          :class="{ on: mode === preset.key }"
+          @click="pickPreset(preset.key)"
+        >
+          {{ preset.label }}
+        </button>
       </div>
+      <div class="hint">交易类数据建议只保留近 5 年，控制数据量；财务类表保留全历史不影响体量，可按需选全部历史。</div>
     </div>
     <div class="grid-2" style="gap: 10px">
       <div class="field">
         <label>开始日期</label>
-        <input v-model="start" class="inp" placeholder="19901219" maxlength="8" :disabled="mode === 'all'" />
+        <input v-model="start" class="inp" placeholder="20201201" maxlength="8" />
       </div>
       <div class="field">
         <label>结束日期</label>
-        <input v-model="end" class="inp" placeholder="yyyyMMdd" maxlength="8" :disabled="mode === 'all'" />
+        <input v-model="end" class="inp" placeholder="yyyyMMdd" maxlength="8" />
       </div>
     </div>
     <div class="field">

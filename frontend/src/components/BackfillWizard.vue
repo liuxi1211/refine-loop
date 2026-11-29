@@ -4,7 +4,7 @@ import type { BackfillPlan } from '../api/types'
 import { useIngestStore } from '../stores/ingest'
 import { useTablesStore, GROUP_ORDER } from '../stores/tables'
 import { useUiStore } from '../stores/ui'
-import { formatInt } from '../utils/format'
+import { formatInt, todayStamp, yearsAgoStamp } from '../utils/format'
 import BaseModal from './BaseModal.vue'
 
 /** 初始回填向导：生成分晚计划，并按顺序逐表发起回填（后端单线程队列保证串行）。 */
@@ -22,6 +22,22 @@ const selected = ref<string[]>([])
 const plan = ref<BackfillPlan | null>(null)
 const executed = ref<string[]>([])
 const executingNight = ref<number | null>(null)
+
+/** 回填数据范围：交易类数据只保留近 5 年（默认），避免全历史拉爆单机库 */
+type RangePreset = 'y1' | 'y3' | 'y5' | 'all'
+const rangeMode = ref<RangePreset>('y5')
+const RANGE_OPTIONS: Array<{ key: RangePreset; label: string }> = [
+  { key: 'y1', label: '近 1 年' },
+  { key: 'y3', label: '近 3 年' },
+  { key: 'y5', label: '近 5 年（推荐）' },
+  { key: 'all', label: '全部历史' }
+]
+
+function backfillRange(): { start?: string; end?: string } {
+  if (rangeMode.value === 'all') return {}
+  const years = rangeMode.value === 'y1' ? 1 : rangeMode.value === 'y3' ? 3 : 5
+  return { start: yearsAgoStamp(years), end: todayStamp() }
+}
 
 const modeLabel = computed(() => {
   if (!plan.value) return ''
@@ -99,12 +115,14 @@ watch(
     if (restored?.plan) {
       plan.value = restored.plan
       executed.value = restored.executed ?? []
+      rangeMode.value = 'y5'
       return
     }
     mode.value = 'standard'
     selected.value = []
     plan.value = null
     executed.value = []
+    rangeMode.value = 'y5'
   }
 )
 
@@ -132,9 +150,10 @@ async function submit() {
 /** 顺序执行一组表：单表失败不阻断后续表，最后汇总提示（逐表静默，避免刷屏）。 */
 async function runTables(list: string[]) {
   const failed: string[] = []
+  const range = backfillRange()
   for (const table of list) {
     if (isExecuted(table)) continue
-    const ok = await tables.backfillTable(table, {}, { silent: true })
+    const ok = await tables.backfillTable(table, range, { silent: true })
     if (ok) {
       executed.value = [...executed.value, table]
       persistPlan()
@@ -182,7 +201,7 @@ function resetPlan() {
   <BaseModal
     :model-value="modelValue"
     title="初始回填向导"
-    subtitle="全量总预算约 3~5 小时，建议分晚执行；向导只发起作业，不入库计划本身"
+    subtitle="按官方限流估算：行情层 5 年约 1~2 小时，财务/事件层全历史约 8~12 小时；向导只发起作业，不入库计划本身"
     width="680px"
     @update:model-value="emit('update:modelValue', $event)"
   >
@@ -229,6 +248,22 @@ function resetPlan() {
 
     <template v-else>
       <div class="alert info" style="margin-bottom: 14px">回填计划已生成，可逐晚执行</div>
+
+      <div class="field" style="margin-bottom: 14px">
+        <label>数据范围（执行时应用到全部表）</label>
+        <div class="seg">
+          <button
+            v-for="option in RANGE_OPTIONS"
+            :key="option.key"
+            :class="{ on: rangeMode === option.key }"
+            @click="rangeMode = option.key"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+        <div class="hint">交易类数据只保留近 5 年即可控制体量；财务类全历史行数有限，需要更长口径时可选全部历史。</div>
+      </div>
+
       <div class="kv" style="margin-bottom: 14px">
         <div class="it">
           <div class="k">计划编号</div>

@@ -27,7 +27,10 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -57,10 +60,14 @@ public class IngestJobService {
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final List<String> NO_DATE_PARAMS = List.of(
-            "fina_mainbz", "pledge_detail", "top10_holders", "top10_floatholders", "stk_holdernumber");
+            "fina_mainbz", "pledge_detail", "top10_holders", "top10_floatholders", "stk_holdernumber",
+            // dividend API 不支持 start_date/end_date（传了返回空集），per-stock 全量按 ts_code 拉
+            "dividend");
     private static final List<String> CORE_INDEX_CODES = List.of(
             "000001.SH", "399001.SZ", "000300.SH", "000905.SH", "000852.SH", "399006.SZ", "000016.SH");
     private static final int MAX_MONTHS = 720;
+    /** 运行中作业的进度刷库周期：前端 5s 轮询 ingest_log，10s 刷一次足够平滑 */
+    private static final long PROGRESS_FLUSH_SECONDS = 10;
 
     private final TushareClient client;
     private final IngestTableWriter writer;
@@ -69,6 +76,12 @@ public class IngestJobService {
     private final TushareLookupMapper tushareLookupMapper;
     private final Clock clock;
     private final IngestProperties props;
+    /** 进度刷库调度器（daemon 单线程，进程退出不阻塞） */
+    private final ScheduledExecutorService progressExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "ingest-progress-flusher");
+        t.setDaemon(true);
+        return t;
+    });
 
     public IngestJobService(TushareClient client, IngestTableWriter writer, IngestLogService ingestLogService,
                             TushareTableMapper tushareTableMapper, TushareLookupMapper tushareLookupMapper,
@@ -93,11 +106,14 @@ public class IngestJobService {
         AtomicLong written = new AtomicLong();
         int retryCount = 0;
         String error = null;
+        ScheduledFuture<?> progressFlusher = startProgressFlusher(jobId, fetched, written);
 
         while (true) {
             try {
-                execute(def, jobType, effectiveStart, effectiveEnd, fetched, written);
+                execute(def, jobType, effectiveStart, effectiveEnd, fetched, written,
+                        start != null && !start.isBlank());
                 LocalDateTime endTime = LocalDateTime.now(clock);
+                progressFlusher.cancel(false);
                 ingestLogService.markSuccess(jobId, fetched.get(), written.get(), startTime, endTime);
                 long duration = Duration.between(startTime, endTime).toMillis();
                 log.info("接入作业成功 table={} jobType={} fetched={} written={} duration={}ms",
@@ -131,6 +147,7 @@ public class IngestJobService {
             }
         }
         LocalDateTime endTime = LocalDateTime.now(clock);
+        progressFlusher.cancel(false);
         ingestLogService.markFailed(jobId, fetched.get(), written.get(), retryCount, error, startTime, endTime);
         long duration = Duration.between(startTime, endTime).toMillis();
         log.error("接入作业失败 table={} jobType={} retry={} error={}", def.tableName(), jobType, retryCount, error);
@@ -138,14 +155,28 @@ public class IngestJobService {
                 duration, error);
     }
 
+    /**
+     * 长作业运行中每 10s 把已拉取/已写入行数刷进 ingest_log：ingest_log 的行数原本只在作业结束时落库，
+     * 长达小时级的回填在期间显示恒 0，前端轮询会误判为卡死。刷库只是行数快照，不改状态。
+     */
+    private ScheduledFuture<?> startProgressFlusher(long jobId, AtomicLong fetched, AtomicLong written) {
+        return progressExecutor.scheduleWithFixedDelay(() -> {
+            try {
+                ingestLogService.updateProgress(jobId, fetched.get(), written.get());
+            } catch (Exception e) {
+                log.debug("进度刷库失败 jobId={}: {}", jobId, e.getMessage());
+            }
+        }, PROGRESS_FLUSH_SECONDS, PROGRESS_FLUSH_SECONDS, TimeUnit.SECONDS);
+    }
+
     // =====================================================================
     // 策略分发
     // =====================================================================
     private void execute(TableDef def, String jobType, String start, String end, AtomicLong fetched,
-                         AtomicLong written) throws Exception {
+                         AtomicLong written, boolean explicitRange) throws Exception {
         switch (def.strategy()) {
             case ONE_SHOT -> runOneShot(def, jobType, start, end, fetched, written);
-            case PER_STOCK -> runPerStock(def, jobType, start, end, fetched, written);
+            case PER_STOCK -> runPerStock(def, jobType, start, end, fetched, written, explicitRange);
             case PER_TRADE_DATE -> runPerTradeDate(def, jobType, start, end, fetched, written);
             case PER_MONTH -> runPerMonth(def, jobType, start, end, fetched, written);
             case PER_PERIOD -> runPerPeriod(def, jobType, start, end, fetched, written);
@@ -207,7 +238,12 @@ public class IngestJobService {
     // 2) per-stock
     // =====================================================================
     private void runPerStock(TableDef def, String jobType, String start, String end, AtomicLong fetched,
-                             AtomicLong written) throws Exception {
+                             AtomicLong written, boolean explicitRange) throws Exception {
+        // 公告日窗口快速路径：自动解析起点的每日增量改按 ann_date 全市场一次区间拉取
+        if (!explicitRange && JOB_INCR.equals(jobType) && def.columns().contains("ann_date")) {
+            runAnnWindowIncr(def, end, fetched, written);
+            return;
+        }
         List<String> codes = resolveStockCodes(def);
         if (codes.isEmpty()) {
             log.warn("per-stock 作业 {} 无股票清单可拉（stock_basic 为空？）", def.tableName());
@@ -267,6 +303,28 @@ public class IngestJobService {
         }
     }
 
+    /**
+     * 公告日窗口增量：按 {@code ann_date ∈ [MAX(ann_date), today]} 全市场一次区间拉取（手册允许的
+     * 「按公告日逐日全市场」模式）。逐股票增量对 5925 只股票每表每天烧 5000+ 次调用（限流下约 1 小时/表），
+     * 财务/股东公告本身按公告日出现，更正公告以更新的 ann_date 入窗口，天然覆盖；调用数降到个位数。
+     */
+    private void runAnnWindowIncr(TableDef def, String end, AtomicLong fetched, AtomicLong written) {
+        String annStart = tushareTableMapper.maxValue(def.tableName(), "ann_date");
+        Map<String, Object> params = new LinkedHashMap<>();
+        if (annStart != null && !annStart.isBlank()) {
+            params.put("start_date", annStart);
+        }
+        params.put("end_date", end);
+        List<Map<String, Object>> rows = fetchAllPages(def, params, fetched);
+        if (rows.isEmpty()) {
+            return;
+        }
+        if ("keep_latest_ann_date".equals(def.options().get("dedup"))) {
+            rows = dedupKeepLatestAnnDate(rows);
+        }
+        written.addAndGet(writeRows(def, rows));
+    }
+
     private void processStock(TableDef def, String code, String start, String end, AtomicLong fetched,
                               AtomicLong written) {
         Map<String, Object> params = new LinkedHashMap<>();
@@ -321,30 +379,66 @@ public class IngestJobService {
                              AtomicLong written) {
         List<YearMonth> months = monthsBetween(start, end);
         for (YearMonth month : months) {
-            String monthStart = month.atDay(1).format(DATE_FMT);
-            String monthEnd = month.atEndOfMonth().format(DATE_FMT);
-            Map<String, Object> params = new LinkedHashMap<>();
-            params.put("start_date", monthStart);
-            params.put("end_date", monthEnd);
-            Object freq = def.options().get("freq");
-            if (freq != null) {
-                params.put("freq", freq.toString());
-            }
-            if ("stock_suspend_d".equals(def.tableName())) {
-                writeSuspendMonth(def, params, monthStart, monthEnd, fetched, written);
+            if ("month_slices_offset_guard".equals(def.options().get("special"))) {
+                // stk_limit：单月行数（股数×交易日）超 Tushare offset≤100000 上限，按 8 天小片拉取
+                for (LocalDate[] slice : monthSlices(month, 8)) {
+                    fetchWriteMonthWindow(def, slice[0], slice[1], fetched, written);
+                }
                 continue;
             }
-            if (def.writeMode() == WriteMode.BLOCK_DELETE_INSERT) {
-                List<Map<String, Object>> monthRows = fetchAllPages(def, params, fetched);
-                if (!monthRows.isEmpty()) {
-                    written.addAndGet(writeRows(def, monthRows));
-                } else {
-                    // 回购等按公告日整块回补：空月也要清除旧块，避免上游更正后旧公告残留
-                    writer.deleteByDateRange(def, def.latestDateColumn(), monthStart, monthEnd);
-                }
+            fetchWriteMonthWindow(def, month.atDay(1), month.atEndOfMonth(), fetched, written);
+        }
+    }
+
+    /** 把一个月切成 ≤sliceDays 天的 [起,止] 小片（1-8 / 9-16 / 17-24 / 25-月末）。 */
+    private List<LocalDate[]> monthSlices(YearMonth month, int sliceDays) {
+        List<LocalDate[]> slices = new ArrayList<>(4);
+        for (int begin = 1; begin <= month.lengthOfMonth(); begin += sliceDays) {
+            int end = Math.min(begin + sliceDays - 1, month.lengthOfMonth());
+            slices.add(new LocalDate[]{month.atDay(begin), month.atDay(end)});
+        }
+        return slices;
+    }
+
+    /** 把 [start,end] 按自然年切成年窗口（首尾年按区间边界裁剪），用于规避 offset≤100000 上限。 */
+    private List<LocalDate[]> yearSlices(String start, String end) {
+        LocalDate s = LocalDate.parse(start, DATE_FMT);
+        LocalDate e = LocalDate.parse(end, DATE_FMT);
+        List<LocalDate[]> windows = new ArrayList<>();
+        for (int year = s.getYear(); year <= e.getYear(); year++) {
+            LocalDate windowStart = (year == s.getYear()) ? s : LocalDate.of(year, 1, 1);
+            LocalDate windowEnd = (year == e.getYear()) ? e : LocalDate.of(year, 12, 31);
+            windows.add(new LocalDate[]{windowStart, windowEnd});
+        }
+        return windows;
+    }
+
+    /** 按日期窗口拉取并写入一个月（或小片）的数据：suspend_d 降级、删插与普通 upsert 分流。 */
+    private void fetchWriteMonthWindow(TableDef def, LocalDate windowStart, LocalDate windowEnd,
+                                       AtomicLong fetched, AtomicLong written) {
+        String monthStart = windowStart.format(DATE_FMT);
+        String monthEnd = windowEnd.format(DATE_FMT);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("start_date", monthStart);
+        params.put("end_date", monthEnd);
+        Object freq = def.options().get("freq");
+        if (freq != null) {
+            params.put("freq", freq.toString());
+        }
+        if ("stock_suspend_d".equals(def.tableName())) {
+            writeSuspendMonth(def, params, monthStart, monthEnd, fetched, written);
+            return;
+        }
+        if (def.writeMode() == WriteMode.BLOCK_DELETE_INSERT) {
+            List<Map<String, Object>> monthRows = fetchAllPages(def, params, fetched);
+            if (!monthRows.isEmpty()) {
+                written.addAndGet(writeRows(def, monthRows));
             } else {
-                forEachPage(def, params, fetched, page -> written.addAndGet(writer.writeUpsert(def, page)));
+                // 回购等按公告日整块回补：空月也要清除旧块，避免上游更正后旧公告残留
+                writer.deleteByDateRange(def, def.latestDateColumn(), monthStart, monthEnd);
             }
+        } else {
+            forEachPage(def, params, fetched, page -> written.addAndGet(writer.writeUpsert(def, page)));
         }
     }
 
@@ -418,13 +512,16 @@ public class IngestJobService {
             case "index_weight" -> {
                 List<String> indexCodes = resolveStockCodes(def);
                 for (String indexCode : indexCodes) {
-                    Map<String, Object> params = new LinkedHashMap<>();
-                    params.put("index_code", indexCode);
-                    params.put("start_date", start);
-                    params.put("end_date", end);
-                    List<Map<String, Object>> rows = fetchAllPages(def, params, fetched);
-                    if (!rows.isEmpty()) {
-                        written.addAndGet(writer.writeUpsert(def, rows));
+                    // 000001.SH 等宽基 5 年 ≈ 16 万行，单次全区间分页必超 Tushare offset≤100000，按年切片
+                    for (LocalDate[] window : yearSlices(start, end)) {
+                        Map<String, Object> params = new LinkedHashMap<>();
+                        params.put("index_code", indexCode);
+                        params.put("start_date", window[0].format(DATE_FMT));
+                        params.put("end_date", window[1].format(DATE_FMT));
+                        List<Map<String, Object>> rows = fetchAllPages(def, params, fetched);
+                        if (!rows.isEmpty()) {
+                            written.addAndGet(writer.writeUpsert(def, rows));
+                        }
                     }
                 }
             }
@@ -621,7 +718,15 @@ public class IngestJobService {
     private List<String> resolveStockCodes(TableDef def) {
         Object source = def.options().get("codeSource");
         List<String> codes;
-        if ("index_basic".equals(source)) {
+        if ("core_index".equals(source)) {
+            // 核心宽基 + 申万一级行业指数：全市场 1.2w+ 指数逐只拉日线数据量不可控，只保留分析所需子集
+            codes = new ArrayList<>(CORE_INDEX_CODES);
+            for (String swCode : tushareLookupMapper.selectL1IndustryCodes()) {
+                if (!codes.contains(swCode)) {
+                    codes.add(swCode);
+                }
+            }
+        } else if ("index_basic".equals(source)) {
             codes = tushareLookupMapper.selectIndexCodes();
         } else if ("sw_industry".equals(source)) {
             codes = tushareLookupMapper.selectL1IndustryCodes();
