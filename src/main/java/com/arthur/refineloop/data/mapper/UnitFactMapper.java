@@ -48,4 +48,16 @@ public interface UnitFactMapper extends BaseMapper<UnitFactEntity> {
     List<UnitFactEntity> selectByTradeDateAndTsCode(@Param("runId") String runId,
                                                      @Param("tradeDate") String tradeDate,
                                                      @Param("tsCode") String tsCode);
+
+    /**
+     * 同一 run、同一交易日的全部事实（跨单元横截面读取）。
+     *
+     * <p>供 {@code screen_universe_baseline} 消费同 run 的趋势/成长/估值事实做初筛排序。
+     * 同一 {@code (unit_id, ts_code)} 可能有多行（重跑产生新 unit_version），调用方取
+     * {@code id} 最大的一行（与 FactStore 的「只追加不覆盖」语义一致：最后写入的最新）。
+     */
+    @Select("SELECT " + COLUMNS + " FROM unit_fact WHERE run_id = #{runId} AND trade_date = #{tradeDate} "
+            + "ORDER BY unit_id, ts_code, id")
+    List<UnitFactEntity> selectByRunId(@Param("runId") String runId,
+                                       @Param("tradeDate") String tradeDate);
 }

@@ -12,7 +12,7 @@
 - 后端：Java 21 · Spring Boot 3.5 · MyBatis-Plus · SQLite 单文件库（`db/schema.sql` 是表结构唯一事实源，启动期自动建表）
 - 前端：Vue 3 + Vite + TS（`frontend/`，数据中心运维台）
 - 分层：`web → 领域(ops/tushare/user) → data → common`；`capability` 依赖 `data/common/config`；`config` 是装配根
-- 阶段：Phase A 地基（Tushare 接入 + 运维台 + 账号域）已完成；T6 能力单元框架、T7 LLM 双协议基座、T8 完整模板与 L3 校验链、T9 首个 compute 单元（`calc_valuation_percentile`）、T10 判断存档（`judgment` 域）已落地；**2026-11-26 完成「T12 前设计复查」并把判断/事实契约升级到可验证口径**（有效期统一交易日、行情起点快照、规则 ID、事实按 run 隔离，见 `docs/T12前设计复查与改造记录.md`）；T11 最小闭环联调仍待人工确认；`pipeline/report/version` 尚未落代码
+- 阶段：Phase A 地基（Tushare 接入 + 运维台 + 账号域）已完成；T6 能力单元框架、T7 LLM 双协议基座、T8 完整模板与 L3 校验链、T9 首个 compute 单元（`calc_valuation_percentile`）、T10 判断存档（`judgment` 域）已落地；**2026-11-26 完成「T12 前设计复查」并把判断/事实契约升级到可验证口径**（有效期统一交易日、行情起点快照、规则 ID、事实按 run 隔离，见 `docs/T12前设计复查与改造记录.md`）；**T12 流水线引擎（pipeline DSL + Runner + 运行/触发持久化）已落地**；**T13 S1/S2 计算层已落地**（五个 BATCH compute 单元：`calc_key_levels`/`calc_trend_strength`(ta4j)/`calc_growth_screen`/`screen_financial_redflag`/`screen_universe_baseline`，各带 8 段式 SPEC 与单测；阈值配置 `screening.*`、权重配置 `scoring.*` S1/S5 同源；真实数据全市场跑批验收留待 T15 接入 P1）；T11 最小闭环联调仍待人工确认；P1 正式编排定义随 T14/T15 单元接入，`report/version` 尚未落代码
 
 ## 2. 十条红线（违反即返工）
 
@@ -41,13 +41,17 @@ com.arthur.refineloop
 ├── web/        GlobalExceptionHandler|HealthController + common/ + ops/ + user/ + auth/（Controller + *Requests）
 ├── capability/ 能力单元框架：spi/（契约+FactBundle）| runtime/（UnitRegistry/FactStore/UnitVersionStore/TradingDayCalendar）
 │   │           | runtime/llm/（LlmInvoker/双协议 ChatClient/ReportGenerator/AbstractInterpretUnit 完整模板）
-│   │           | runtime/validation/（L3 五重校验链 + validators/ + rule/）| units/compute/（T9 起，interpret/ 待 T14）
+│   │           | runtime/validation/（L3 五重校验链 + validators/ + rule/）
+│   │           | units/compute/（T9 估值分位；T13 档位/趋势/成长/红旗/初筛基线；interpret/ 待 T14）
 ├── judgment/   判断域（T10）：model/ + JudgmentArchiveService + IdGenerator/PayloadAssembler/BenchmarkResolver/ReferenceChecker
 │               + ExpiryRule/ExpiryCalculator（交易日到期）+ ArchiveContextResolver（行情起点快照 + 事实行定位）
-└── (规划) pipeline/ report/ version（无代码不建空目录/不塞 .gitkeep）
+├── pipeline/   流水线域（T12）：dsl/（Pipeline/PipelineDefinition/StageType/PoolRef/PipelineValidator）
+│               + runner/（PipelineRunner 唯一解释器 + PoolManager/DataReadinessGate/JudgmentEmitService/PerStockExecutor）
+│               + run/（RunStore/ItemStore/Recovery/RunIdGenerator）+ trigger/（TriggerStore/Poller）
+└── (规划) report/ version（无代码不建空目录/不塞 .gitkeep）
 ```
 
-依赖方向：`web → 领域(ops/tushare/user/judgment) → data → common`；`capability` 只依赖 `common/config(属性)/data`，禁止依赖 `web/ops/tushare/user/pipeline/judgment/report/version`；`units → runtime → spi` 单向，单元之间禁止互调；`judgment` 只依赖 `common/config(属性)/data`（判断块用 `Map` 承载，不 import 单元类型）；`common` 不依赖任何人；`web` 不依赖 `data`；`user` 不依赖 `ops`/`tushare`。
+依赖方向：`web → 领域(ops/tushare/user/judgment/pipeline) → data → common`；`capability` 只依赖 `common/config(属性)/data`，禁止依赖 `web/ops/tushare/user/pipeline/judgment/report/version`；`units → runtime → spi` 单向，单元之间禁止互调；`judgment` 只依赖 `common/config(属性)/data`（判断块用 `Map` 承载，不 import 单元类型）；`pipeline` 只依赖 `common/config(属性)/data/capability/judgment`（编排层，禁止依赖 web/ops/tushare/user）；`common` 不依赖任何人；`web` 不依赖 `data`；`user` 不依赖 `ops`/`tushare`。
 测试包与主代码同构；夹具放 `support/`；集成测试放 `it/`。
 
 ## 4. 命名（新增类必须先在后缀表里找到位置）

@@ -13,6 +13,8 @@ spring:
       - optional:classpath:ratelimit.yml
       - optional:classpath:quality.yml
       - optional:classpath:llm.yml
+      # 本地密钥配置（不入仓，模板见 secrets.properties.example）；文件不存在时静默跳过
+      - optional:classpath:secrets.properties
   # 优雅停机：先停止接收新请求，等在途请求（含正在落库的批次）完成再退出，避免 SQLite 写入被硬切
   lifecycle:
     timeout-per-shutdown-phase: 30s
@@ -122,3 +124,44 @@ refine-loop:
 judgment:
   # 基准指数代码（P1 的超额收益基准）；改它不会改动历史判断里已固化的基准
   benchmark-index-code: ${JUDGMENT_BENCHMARK_INDEX:000300.SH}
+
+# 流水线域（T12）：以下均为默认值，可按需覆盖；改口径等于改归因环境，需在实施说明中记录
+pipeline:
+  per-stock-concurrency: 4          # per-stock 阶段 LLM 并发上限（同 run 内各阶段共享）
+  retry-delay-minutes: 30           # S0 门禁不达标的重试等待
+  daily-deadline: "22:00"           # 当日门禁重试截止，超时 FAILED + 告警
+  max-duration-minutes: 120         # 总时长上限（不含 S0 等待窗口）
+  trigger-poll-enabled: true        # 触发轮询（测试可关）
+  trigger-poll-interval-seconds: 60
+  readiness-min-daily-rows: 100     # S0 门禁对个股日线的最低行数
+  readiness-index-codes: []         # 除基准外额外要求当日有线的指数（如行业指数）
+
+# 初筛/红旗阈值（T13）：默认值即 docs/units/*/SPEC.md 冻结的 v1.0 口径；调阈值不改单元版本
+screening:
+  min-amount-wan: 3000              # S1 当日成交额下限（万元）
+  min-circ-mv-yi: 20                # S1 流通市值下限（亿元）
+  min-list-age-days: 365            # S1 最小上市年龄（自然日，≈250 交易日）
+  pledge-max-ratio: 40              # S2 质押比例红旗阈值（%）
+  float-max-ratio: 10               # S2 未来解禁合计红旗阈值（%）
+  float-horizon-days: 30            # S2 解禁展望窗口（自然日）
+  holder-num-growth-max-pct: 30     # S2 股东户数环比激增阈值（%）
+  loss-streak-periods: 2            # S2 连续亏损（扣非同比为负）期数
+  audit-ok-types:                   # S2 审计意见白名单（等值命中即无红旗）
+    - 标准无保留意见
+  pledge-fresh-days: 400            # 质押统计新鲜度（自然日）
+  audit-fresh-days: 500             # 审计意见新鲜度（自然日）
+  holder-num-fresh-days: 200        # 股东户数新鲜度（自然日）
+  float-fresh-days: 400             # 解禁覆盖率回看窗口（自然日）
+  fina-fresh-days: 400              # 财务指标新鲜度（自然日）
+
+# 因子权重与打分口径（T13）：S1 初筛排序与 S5 精排共用同一配置源（口径一致铁律）
+scoring:
+  weight-version: v1.0              # 权重表版本，随事实落库；换权重必须升版本
+  weight-amount: 0.25               # 流动性因子（当日成交额池内 min-max 标准化）
+  weight-trend: 0.25                # 趋势因子（calc_trend_strength.rs_percentile）
+  weight-growth: 0.25               # 成长因子（calc_growth_screen.growth_score）
+  weight-valuation: 0.25            # 估值因子（估值分位反向）
+  growth-rev-cap-pct: 30            # 成长分：营收同比满分上限（%）
+  growth-np-cap-pct: 30             # 成长分：扣非净利同比满分上限（%）
+  growth-accel-cap-pct: 15          # 成长分：加速度满分区间（±pct）
+  growth-roe-cap-pct: 15            # 成长分：ROE 满分上限（%）

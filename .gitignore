@@ -13,10 +13,11 @@ logs/
 *.db-shm
 db/backup/
 
-# 本地配置与密钥（一律不入仓；敏感项只走环境变量）
+# 本地配置与密钥（一律不入仓；敏感项放 secrets.properties，模板 secrets.properties.example 入仓）
 .env
 .env.*
 !.env.example
+secrets.properties
 application-local.yml
 *.pem
 *.key

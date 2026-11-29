@@ -25,13 +25,30 @@ import com.arthur.refineloop.data.mapper.JudgmentMapper;
 import com.arthur.refineloop.data.mapper.JudgmentUnitRefMapper;
 import com.arthur.refineloop.data.mapper.LlmUsageMapper;
 import com.arthur.refineloop.data.mapper.OpsStatsMapper;
+import com.arthur.refineloop.data.mapper.PipelineReadinessMapper;
+import com.arthur.refineloop.data.mapper.PipelineRunItemMapper;
+import com.arthur.refineloop.data.mapper.PipelineRunMapper;
+import com.arthur.refineloop.data.mapper.PipelineTriggerMapper;
 import com.arthur.refineloop.data.mapper.QualityCheckLogMapper;
 import com.arthur.refineloop.data.mapper.QualityQueryMapper;
 import com.arthur.refineloop.data.mapper.RateLimitCounterMapper;
+import com.arthur.refineloop.data.mapper.ReportMapper;
 import com.arthur.refineloop.data.mapper.SysConfigMapper;
 import com.arthur.refineloop.data.mapper.SysUserMapper;
 import com.arthur.refineloop.data.mapper.SysUserSessionMapper;
 import com.arthur.refineloop.data.mapper.DailyBasicMapper;
+import com.arthur.refineloop.data.mapper.CashflowMapper;
+import com.arthur.refineloop.data.mapper.DailyMapper;
+import com.arthur.refineloop.data.mapper.ExpressMapper;
+import com.arthur.refineloop.data.mapper.FinaAuditMapper;
+import com.arthur.refineloop.data.mapper.FinaIndicatorMapper;
+import com.arthur.refineloop.data.mapper.ForecastMapper;
+import com.arthur.refineloop.data.mapper.IncomeMapper;
+import com.arthur.refineloop.data.mapper.IndexDailyMapper;
+import com.arthur.refineloop.data.mapper.PledgeStatMapper;
+import com.arthur.refineloop.data.mapper.ShareFloatMapper;
+import com.arthur.refineloop.data.mapper.StkHolderNumberMapper;
+import com.arthur.refineloop.data.mapper.StockBasicMapper;
 import com.arthur.refineloop.data.mapper.SwIndustryMemberMapper;
 import com.arthur.refineloop.data.mapper.TushareLookupMapper;
 import com.arthur.refineloop.data.mapper.TushareTableMapper;
@@ -91,7 +108,14 @@ public final class SchemaTestSupport {
             UserWatchlistMapper.class,
             UnitFactMapper.class, UnitVersionMapper.class, LlmUsageMapper.class,
             DailyBasicMapper.class, SwIndustryMemberMapper.class,
-            JudgmentMapper.class, JudgmentUnitRefMapper.class);
+            DailyMapper.class, IndexDailyMapper.class,
+            FinaIndicatorMapper.class, CashflowMapper.class, IncomeMapper.class,
+            FinaAuditMapper.class, PledgeStatMapper.class, ShareFloatMapper.class,
+            StkHolderNumberMapper.class, StockBasicMapper.class,
+            ForecastMapper.class, ExpressMapper.class,
+            JudgmentMapper.class, JudgmentUnitRefMapper.class,
+            PipelineRunMapper.class, PipelineRunItemMapper.class, PipelineTriggerMapper.class,
+            ReportMapper.class, PipelineReadinessMapper.class);
 
     /** 每个测试库 JdbcTemplate 对应一个 SqlSessionFactory（测试方法间不串库）。 */
     private static final Map<JdbcTemplate, SqlSessionFactory> FACTORIES =

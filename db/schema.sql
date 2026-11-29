@@ -1145,6 +1145,8 @@ CREATE TABLE IF NOT EXISTS pipeline_run (
   started_at DATETIME NULL,
   finished_at DATETIME NULL,
   error_msg VARCHAR(1024) NULL,
+  -- 池收缩过程快照（JSON：阶段 → 池名/进/出/留），「标的池一等公民」的可解释叙事（T12）
+  pool_meta TEXT NULL,
   created_at DATETIME NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uk_pipeline_run ON pipeline_run (run_id);

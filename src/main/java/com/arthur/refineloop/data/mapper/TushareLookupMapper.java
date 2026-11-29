@@ -54,4 +54,17 @@ public interface TushareLookupMapper {
             + "WHERE ts_code = #{indexCode} AND trade_date = #{tradeDate} LIMIT 1")
     JudgmentPriceEntity selectJudgmentIndexPrice(@Param("indexCode") String indexCode,
                                                   @Param("tradeDate") String tradeDate);
+
+    /**
+     * 某一交易日的停牌股票清单（{@code suspend_type='S'} 停牌；'R' 为复牌记录）。
+     *
+     * <p>供 {@code screen_universe_baseline} 的当日停牌硬过滤。单日全市场停牌通常几十到几百行，
+     * 一次读取属可接受的横截面量级。
+     *
+     * @param tradeDate 交易日 {@code yyyyMMdd}
+     * @return 停牌代码（按 ts_code 升序）
+     */
+    @Select("SELECT ts_code FROM stock_suspend_d "
+            + "WHERE trade_date = #{tradeDate} AND suspend_type = 'S' ORDER BY ts_code")
+    List<String> selectSuspendedCodes(@Param("tradeDate") String tradeDate);
 }

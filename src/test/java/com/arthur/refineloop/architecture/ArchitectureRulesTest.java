@@ -174,6 +174,14 @@ class ArchitectureRulesTest {
             .because("ops 是读模型域，依赖 tushare；反向会造成域间环（规范 01 §4）");
 
     @ArchTest
+    static final ArchRule pipeline不得依赖web运维接入与账号域 = noClasses()
+            .that().resideInAPackage("com.arthur.refineloop.pipeline..")
+            .should().dependOnClassesThat().resideInAnyPackage(
+                    "com.arthur.refineloop.web..", "com.arthur.refineloop.ops..",
+                    "com.arthur.refineloop.tushare..", "com.arthur.refineloop.user..")
+            .because("流水线只编排 capability/judgment 与 data/common/config(属性)（规范 01 §4 矩阵）");
+
+    @ArchTest
     static final ArchRule web不得依赖数据访问细节 = noClasses()
             .that().resideInAPackage("com.arthur.refineloop.web..")
             .should().dependOnClassesThat().resideInAnyPackage(

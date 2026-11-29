@@ -169,6 +169,14 @@
             <artifactId>spring-boot-starter-aop</artifactId>
         </dependency>
 
+        <!-- 技术分析指标库（T13 calc_trend_strength：SMA 均线站位等时间序列指标）。
+             版本见 properties ta4j.version（架构 §1 版本基准清单已登记）。 -->
+        <dependency>
+            <groupId>org.ta4j</groupId>
+            <artifactId>ta4j-core</artifactId>
+            <version>${ta4j.version}</version>
+        </dependency>
+
         <!-- 样板代码消除（编译期） -->
         <dependency>
             <groupId>org.projectlombok</groupId>

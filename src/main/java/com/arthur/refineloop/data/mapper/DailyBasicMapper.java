@@ -56,4 +56,16 @@ public interface DailyBasicMapper {
     @Select("SELECT ts_code, trade_date, pe_ttm FROM daily_basic "
             + "WHERE trade_date = #{tradeDate} ORDER BY ts_code")
     List<DailyBasicEntity> selectByTradeDate(@Param("tradeDate") String tradeDate);
+
+    /**
+     * 某一交易日（整池横截面）的流通市值——只供 {@code screen_universe_baseline} 的市值过滤。
+     *
+     * <p>单日横截面读数（同 {@link #selectByTradeDate} 的量级口径）；历史序列禁止。
+     *
+     * @param tradeDate 交易日 {@code yyyyMMdd}
+     * @return 当日全部行（按 ts_code 升序，只含 circ_mv）
+     */
+    @Select("SELECT ts_code, trade_date, circ_mv FROM daily_basic "
+            + "WHERE trade_date = #{tradeDate} ORDER BY ts_code")
+    List<DailyBasicEntity> selectCrossSectionByTradeDate(@Param("tradeDate") String tradeDate);
 }

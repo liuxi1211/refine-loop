@@ -45,4 +45,7 @@ public class DailyBasicEntity {
 
     /** 总市值（万元）。 */
     private BigDecimal totalMv;
+
+    /** 流通市值（万元）；{@code screen_universe_baseline} 的市值过滤口径。 */
+    private BigDecimal circMv;
 }
