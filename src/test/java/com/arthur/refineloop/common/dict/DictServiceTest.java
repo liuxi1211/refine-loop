@@ -48,11 +48,24 @@ class DictServiceTest {
 
     @Test
     void 动态Provider与枚举字典合并下发() {
+        // triggerType 无枚举兜底：纯动态 Provider 字典
         DictService withProvider = new DictService("com.arthur.refineloop",
-                List.of(new TestProvider(DictTypes.JOB_TYPE, List.of(DictItem.of("INCR", "增量", 1, "ok")))));
+                List.of(new TestProvider(DictTypes.TRIGGER_TYPE,
+                        List.of(DictItem.of("DAILY", "每日编排", 1, "run")))));
         withProvider.init();
 
-        assertThat(withProvider.items(DictTypes.JOB_TYPE)).extracting(DictItem::code).containsExactly("INCR");
+        assertThat(withProvider.items(DictTypes.TRIGGER_TYPE)).extracting(DictItem::code).containsExactly("DAILY");
+
+        // jobType 由 IngestJobType 枚举兜底：Provider 重复提供 INCR 被忽略，保留枚举定义
+        DictService withJobTypeProvider = new DictService("com.arthur.refineloop",
+                List.of(new TestProvider(DictTypes.JOB_TYPE,
+                        List.of(DictItem.of("INCR", "重复的增量", 9, "ok")))));
+        withJobTypeProvider.init();
+        assertThat(withJobTypeProvider.items(DictTypes.JOB_TYPE)).extracting(DictItem::code)
+                .containsExactly("INCR", "FULL", "BACKFILL");
+        assertThat(withJobTypeProvider.items(DictTypes.JOB_TYPE)).extracting(DictItem::label)
+                .containsExactly("增量", "全量", "回填");
+
         // 枚举字典不受影响
         assertThat(withProvider.items(DictTypes.YES_NO)).hasSize(2);
     }

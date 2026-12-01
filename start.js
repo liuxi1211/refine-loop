@@ -5,12 +5,17 @@
  * refine-loop 本地开发启动脚本（零依赖，Node 18+）
  *
  * 用法：
- *   node start.js               前后端一起启动（默认 all）
- *   node start.js all           同上：先编译/启动后端，等 /api/health 就绪后再起前端
+ *   node start.js               不带参数：显示帮助信息
+ *   node start.js all           前后端一起启动：先编译/启动后端，等 /api/health 就绪后再起前端
  *   node start.js backend       只启动后端（源码比 jar 新时自动重新编译）
  *   node start.js frontend      只启动前端（缺 node_modules 时自动 npm install）
  *   node start.js build         只编译/打包后端（跳过测试）
  *   node start.js build --test  只编译后端并跑全量测试
+ *   node start.js help          显示帮助信息（同 -h / --help）
+ *
+ * 端口清理：
+ *   启动 backend/frontend 前自动检测端口占用（8080 / 5173），
+ *   若被占用则结束占用进程后再启动，兼容 macOS/Linux 与 Windows。
  *
  * 可选参数：
  *   --build   强制重新编译后端，忽略增量判断
@@ -172,6 +177,96 @@ function shutdown(code = 0) {
 
 process.on('SIGINT', () => shutdown(0))
 process.on('SIGTERM', () => shutdown(0))
+
+// ---------------------------------------------------------------- 端口清理
+
+/** 同步等待（Node 主线程下用 Atomics.wait 实现真正的阻塞 sleep） */
+function waitSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/**
+ * 查询处于 LISTEN 状态并占用指定端口的进程 PID 列表。
+ * macOS/Linux 用 lsof；Windows 用 netstat 解析（只认 LISTENING 行，
+ * 且本地地址以 :port 结尾，避免误匹配远程端口）。
+ */
+function findPidsListeningOn(port) {
+  if (IS_WIN) {
+    const res = spawnSync('netstat', ['-ano', '-p', 'tcp'], { encoding: 'utf8' })
+    const out = res.stdout || ''
+    const pids = new Set()
+    for (const line of out.split(/\r?\n/)) {
+      const cols = line.trim().split(/\s+/)
+      // 格式：协议  本地地址  远程地址  状态  PID
+      if (cols.length >= 5 && cols[3] === 'LISTENING' && cols[1].endsWith(`:${port}`)) {
+        const pid = Number(cols[cols.length - 1])
+        if (Number.isInteger(pid) && pid > 0) pids.add(pid)
+      }
+    }
+    return [...pids]
+  }
+  // 注意顺序：-i 必须紧跟地址（否则 lsof 会把下一个参数当作 -i 的值吞掉）；
+  // -sTCP:LISTEN 过滤掉"连接过该端口"的无辜进程，只保留真正监听端口的进程
+  const res = spawnSync('lsof', ['-t', '-i', `tcp:${port}`, '-sTCP:LISTEN', '-P', '-n'], { encoding: 'utf8' })
+  // lsof 无匹配时以非 0 退出但 stdout 为空，属正常情况
+  return (res.stdout || '')
+    .split(/\r?\n/)
+    .map((s) => Number(s.trim()))
+    .filter((pid) => Number.isInteger(pid) && pid > 0)
+}
+
+/** 结束单个进程：Windows 走 taskkill 连同子进程强杀，Unix 先礼后兵（SIGTERM → SIGKILL） */
+function killPid(pid) {
+  if (IS_WIN) {
+    spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' })
+    return
+  }
+  try {
+    process.kill(pid, 'SIGTERM')
+  } catch {
+    /* 进程已退出 */
+  }
+}
+
+/** 强制结束单个进程（兜底路径） */
+function forceKillPid(pid) {
+  if (IS_WIN) {
+    spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' })
+  } else {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      /* 进程已退出 */
+    }
+  }
+}
+
+/**
+ * 启动前释放端口：若被占用则结束占用进程并等待端口真正释放，
+ * 仍占用则返回 false（由调用方决定终止启动）。
+ */
+function freePort(port, label) {
+  const pids = findPidsListeningOn(port)
+  if (pids.length === 0) return true
+
+  log(`\n${C.yellow}⚠ 端口 ${port}（${label}）被占用，正在结束占用进程：PID ${pids.join(', ')}${C.reset}`)
+  for (const pid of pids) killPid(pid)
+  waitSync(800)
+
+  const survivors = findPidsListeningOn(port)
+  if (survivors.length > 0) {
+    log(`${C.yellow}  部分进程未响应 SIGTERM，强制结束：PID ${survivors.join(', ')}${C.reset}`)
+    for (const pid of survivors) forceKillPid(pid)
+    waitSync(500)
+  }
+
+  if (findPidsListeningOn(port).length > 0) {
+    log(`${C.red}✖ 端口 ${port} 仍被占用，无法启动${label}${C.reset}`)
+    return false
+  }
+  log(`${C.green}✔ 端口 ${port} 已释放${C.reset}`)
+  return true
+}
 
 // ---------------------------------------------------------------- Maven / 构建
 
@@ -369,30 +464,45 @@ function usage() {
   log(`
 ${C.cyan}refine-loop 开发启动器${C.reset}
 
-  node start.js              前后端一起启动
-  node start.js all          同上（后端就绪后再起前端）
-  node start.js backend      只启动后端
-  node start.js frontend     只启动前端
-  node start.js build        只编译后端（跳过测试）
-  node start.js build --test 只编译后端并跑全量测试
+${C.dim}用法：node start.js <命令>${C.reset}
 
-  --build   强制重新编译后端
+  ${C.green}all${C.reset}                前后端一起启动（后端就绪后再起前端）
+  ${C.green}backend${C.reset} / ${C.green}be${C.reset}       只启动后端（源码比 jar 新时自动重新编译）
+  ${C.green}frontend${C.reset} / ${C.green}fe${C.reset}      只启动前端（缺 node_modules 时自动 npm install）
+  ${C.green}build${C.reset}              只编译后端（跳过测试）
+  ${C.green}build --test${C.reset}       只编译后端并跑全量测试
+  ${C.green}help${C.reset} / ${C.green}-h${C.reset} / ${C.green}--help${C.reset}   显示本帮助
+
+${C.dim}可选参数：${C.reset}
+  --build              强制重新编译后端，忽略增量判断
+
+${C.dim}环境变量：${C.reset}
+  BACKEND_PROFILE      后端 profile，默认 dev
+  JAVA_HOME            指定 JDK 目录（默认使用 PATH 中的 java）
+
+${C.dim}示例：${C.reset}
+  node start.js all            # 一键起前后端
+  node start.js build --test   # 编译并跑全量测试
+  node start.js fe             # 只起前端（后端已在别处运行时）
 `)
 }
 
 async function main() {
   const argv = process.argv.slice(2)
   const flags = new Set(argv.filter((a) => a.startsWith('-')))
-  const command = argv.find((a) => !a.startsWith('-')) || 'all'
+  const command = argv.find((a) => !a.startsWith('-'))
   const forceBuild = flags.has('--build')
 
-  if (flags.has('-h') || flags.has('--help') || command === 'help') {
+  // 无任何位置参数（node start.js）或显式请求帮助时，只输出帮助信息，不启动任何进程
+  if (!command || flags.has('-h') || flags.has('--help') || command === 'help') {
     usage()
     return
   }
 
   switch (command) {
     case 'all': {
+      if (!freePort(BACKEND_PORT, '后端')) process.exit(1)
+      if (!freePort(FRONTEND_PORT, '前端')) process.exit(1)
       const backend = startBackend(forceBuild)
       if (!backend) process.exit(1)
 
@@ -426,6 +536,7 @@ async function main() {
 
     case 'backend':
     case 'be': {
+      if (!freePort(BACKEND_PORT, '后端')) process.exit(1)
       const backend = startBackend(forceBuild)
       if (!backend) process.exit(1)
       backend.on('exit', (code) => {
@@ -437,6 +548,7 @@ async function main() {
 
     case 'frontend':
     case 'fe': {
+      if (!freePort(FRONTEND_PORT, '前端')) process.exit(1)
       const frontend = startFrontend()
       if (!frontend) process.exit(1)
       frontend.on('exit', (code) => {

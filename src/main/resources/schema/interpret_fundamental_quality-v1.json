@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "interpret_fundamental_quality 判断块（v1）：维度级判断 + 结构化摘要（无主判断字段）",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "unit_id",
+    "unit_version",
+    "stock_code",
+    "trade_date",
+    "dimension",
+    "conclusion",
+    "confidence",
+    "facts_used",
+    "logic_tags",
+    "data_gaps",
+    "structured_summary"
+  ],
+  "properties": {
+    "unit_id": {
+      "type": "string",
+      "const": "interpret_fundamental_quality",
+      "description": "必须与执行单元一致（SchemaValidator 额外硬比对）"
+    },
+    "unit_version": {
+      "type": "string",
+      "pattern": "^v\\d+(\\.\\d+)?$"
+    },
+    "stock_code": {
+      "type": "string",
+      "pattern": "^\\d{6}\\.(SH|SZ|BJ)$"
+    },
+    "trade_date": {
+      "type": "string",
+      "pattern": "^\\d{8}$"
+    },
+    "dimension": {
+      "type": "string",
+      "enum": ["fundamental_quality"]
+    },
+    "conclusion": {
+      "type": "string",
+      "enum": ["优", "良", "中", "弱", "差"],
+      "description": "增长质量五档"
+    },
+    "confidence": {
+      "type": "string",
+      "enum": ["高", "中", "低"]
+    },
+    "facts_used": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["metric", "value", "unit"],
+        "properties": {
+          "metric": {
+            "type": "string",
+            "pattern": "^(growth|quality|risk|forecast_hint)\\."
+          },
+          "value": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "logic_tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "data_gaps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "structured_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["grossprofit_margin_trend", "redflag_items"],
+      "description": "供下游主判断单元消费（形状对齐能力详案 6.3 的 fundamental_quality 输入）",
+      "properties": {
+        "revenue_yoy": {
+          "type": "number",
+          "description": "营收同比（pct，对应 growth.or_yoy_latest 的 value；缺席可省略）"
+        },
+        "dt_netprofit_yoy": {
+          "type": "number",
+          "description": "扣非净利同比（pct；缺席可省略）"
+        },
+        "roe": {
+          "type": "number",
+          "description": "净资产收益率（pct；缺席可省略）"
+        },
+        "grossprofit_margin_trend": {
+          "type": "string",
+          "enum": ["rising", "stable", "falling", "unknown"]
+        },
+        "redflag_items": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

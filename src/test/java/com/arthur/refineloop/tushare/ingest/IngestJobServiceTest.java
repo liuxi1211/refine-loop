@@ -8,6 +8,7 @@ import com.arthur.refineloop.support.SchemaTestSupport;
 import com.arthur.refineloop.support.TushareMockResponses;
 import com.arthur.refineloop.tushare.client.TushareClient;
 import com.arthur.refineloop.tushare.ingest.dto.IngestJobResult;
+import com.arthur.refineloop.tushare.ingest.model.IngestJobType;
 import com.arthur.refineloop.tushare.ingest.model.TableDef;
 import com.arthur.refineloop.tushare.ingest.registry.TushareTableRegistry;
 import com.arthur.refineloop.tushare.ingest.service.IngestJobService;
@@ -22,6 +23,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -152,7 +155,7 @@ class IngestJobServiceTest {
                     .andRespond(withSuccess(dailyPage(100, "20260105", 10_000), JSON));
         }
 
-        IngestJobResult first = jobService.runJob(def("daily"), IngestJobService.JOB_INCR, "20260105", "20260105",
+        IngestJobResult first = jobService.runJob(def("daily"), IngestJobType.INCR, "20260105", "20260105",
                 "RUN-1");
         assertThat(first.status()).isEqualTo("SUCCESS");
         assertThat(first.rowsFetched()).isEqualTo(10_100);
@@ -164,7 +167,7 @@ class IngestJobServiceTest {
         assertThat(logRow.get("start_time")).isNotNull();
         assertThat(logRow.get("end_time")).isNotNull();
 
-        IngestJobResult second = jobService.runJob(def("daily"), IngestJobService.JOB_INCR, "20260105",
+        IngestJobResult second = jobService.runJob(def("daily"), IngestJobType.INCR, "20260105",
                 "20260105", "RUN-2");
         assertThat(second.status()).isEqualTo("SUCCESS");
         assertThat(count("daily")).as("同一作业重跑不应产生重复数据").isEqualTo(10_100);
@@ -191,7 +194,7 @@ class IngestJobServiceTest {
                         new Object[]{"000004.SZ", "4", "暂停股", null, null, null, null, null, null, null, null, "P",
                                 "19910101", null, null, null, null})), JSON));
 
-        IngestJobResult result = jobService.runJob(def("stock_basic"), IngestJobService.JOB_FULL, null, null, "RUN-1");
+        IngestJobResult result = jobService.runJob(def("stock_basic"), IngestJobType.FULL, null, null, "RUN-1");
         assertThat(result.status()).isEqualTo("SUCCESS");
         assertThat(count("stock_basic")).isEqualTo(4);
         server.verify();
@@ -206,7 +209,7 @@ class IngestJobServiceTest {
             server.expect(requestTo(URL)).andExpect(content().string(containsString("\"list_status\":\"" + status + "\"")))
                     .andRespond(withSuccess(TushareMockResponses.ok(fields, items), JSON));
         }
-        IngestJobResult replaced = jobService.runJob(def("stock_basic"), IngestJobService.JOB_FULL, null, null,
+        IngestJobResult replaced = jobService.runJob(def("stock_basic"), IngestJobType.FULL, null, null,
                 "RUN-2");
         assertThat(replaced.status()).isEqualTo("SUCCESS");
         assertThat(count("stock_basic")).isEqualTo(1);
@@ -229,7 +232,7 @@ class IngestJobServiceTest {
                                 JSON));
             }
         }
-        IngestJobResult first = jobService.runJob(def("fina_indicator"), IngestJobService.JOB_INCR, "20200101",
+        IngestJobResult first = jobService.runJob(def("fina_indicator"), IngestJobType.INCR, "20200101",
                 "20261231", "RUN-1");
         assertThat(first.status()).isEqualTo("SUCCESS");
         assertThat(count("fina_indicator")).isEqualTo(6);
@@ -240,7 +243,7 @@ class IngestJobServiceTest {
                 """, Long.class);
         assertThat(duplicates).isZero();
 
-        IngestJobResult second = jobService.runJob(def("fina_indicator"), IngestJobService.JOB_INCR, "20200101",
+        IngestJobResult second = jobService.runJob(def("fina_indicator"), IngestJobType.INCR, "20200101",
                 "20261231", "RUN-2");
         assertThat(second.status()).isEqualTo("SUCCESS");
         assertThat(count("fina_indicator")).isEqualTo(6);
@@ -264,7 +267,7 @@ class IngestJobServiceTest {
                         new Object[]{"000002.SZ", "20260510", "20260331", 9.1, 4.0, 28.0, 9.0, 7.0, 6.0, 40.0, 5.5})),
                         JSON));
 
-        IngestJobResult result = jobService.runJob(def("fina_indicator"), IngestJobService.JOB_INCR, null, null,
+        IngestJobResult result = jobService.runJob(def("fina_indicator"), IngestJobType.INCR, null, null,
                 "RUN-ANN");
         assertThat(result.status()).isEqualTo("SUCCESS");
         assertThat(result.rowsWritten()).isEqualTo(1);
@@ -283,7 +286,7 @@ class IngestJobServiceTest {
                         new Object[]{"000001.SZ", "20260430", "20260331", 12.5, 5.1, 30.2, 10.1, 8.8, 7.7, 45.0, 6.6})),
                         JSON));
 
-        IngestJobResult result = jobService.runJob(def("fina_indicator"), IngestJobService.JOB_INCR, "20200101",
+        IngestJobResult result = jobService.runJob(def("fina_indicator"), IngestJobType.INCR, "20200101",
                 "20261231", "RUN-EXPLICIT");
         assertThat(result.status()).isEqualTo("SUCCESS");
         assertThat(count("fina_indicator")).isEqualTo(1);
@@ -302,7 +305,7 @@ class IngestJobServiceTest {
                         new Object[]{"600519.SH", "20251231", "其他", "P02", 5.0, 1.0, 2.0, "CNY", "1"},
                         new Object[]{"600519.SH", "20250630", "茅台酒", "P01", 60.0, 30.0, 6.0, "CNY", "1"})), JSON));
 
-        IngestJobResult result = jobService.runJob(def("fina_mainbz"), IngestJobService.JOB_INCR, "20200101",
+        IngestJobResult result = jobService.runJob(def("fina_mainbz"), IngestJobType.INCR, "20200101",
                 "20261231", "RUN-1");
         assertThat(result.status()).isEqualTo("SUCCESS");
         assertThat(count("fina_mainbz")).isEqualTo(3);
@@ -324,7 +327,7 @@ class IngestJobServiceTest {
                         new Object[]{"801030.SI", "基础化工", "801031.SI", "化学原料", "801031.SI", "化学原料",
                                 "000003.SZ", "国农科技", "20200101", null, "Y"})), JSON));
 
-        IngestJobResult result = jobService.runJob(def("sw_industry_member"), IngestJobService.JOB_FULL, null, null,
+        IngestJobResult result = jobService.runJob(def("sw_industry_member"), IngestJobType.FULL, null, null,
                 "RUN-1");
         assertThat(result.status()).isEqualTo("SUCCESS");
         assertThat(count("sw_industry_member")).isEqualTo(3);
@@ -347,7 +350,7 @@ class IngestJobServiceTest {
                         TushareMockResponses.repeatedRows(500, i -> List.of(
                                 String.format("9%05d.SZ", i), "20260102", 5, 100.0, 200.0, 1000.0, 20.0))), JSON));
 
-        IngestJobResult result = jobService.runJob(def("pledge_stat"), IngestJobService.JOB_FULL,
+        IngestJobResult result = jobService.runJob(def("pledge_stat"), IngestJobType.FULL,
                 "20260102", "20260102", "RUN-1");
         assertThat(result.status()).isEqualTo("SUCCESS");
         assertThat(result.rowsFetched()).isEqualTo(1500);
@@ -371,7 +374,7 @@ class IngestJobServiceTest {
                                 "000002.SZ", "20260111", "20251231", "完成", "20260110", 200.0, 2000.0, 22.0, 18.0))),
                         JSON));
 
-        IngestJobResult result = jobService.runJob(def("repurchase"), IngestJobService.JOB_FULL, "20260101",
+        IngestJobResult result = jobService.runJob(def("repurchase"), IngestJobType.FULL, "20260101",
                 "20260131", "RUN-1");
         assertThat(result.status()).isEqualTo("SUCCESS");
         assertThat(result.rowsFetched()).isEqualTo(2300);
@@ -391,7 +394,7 @@ class IngestJobServiceTest {
                                 "分析师", "2026Q4", 100.0, 50.0, 2000.0, 500.0, 60.0, 30.0, 0.1, 20.0, 15.0,
                                 "买入", 2000.0, 1500.0, "", "20260105"))), JSON));
 
-        IngestJobResult result = jobService.runJob(def("report_rc"), IngestJobService.JOB_FULL, "20260801",
+        IngestJobResult result = jobService.runJob(def("report_rc"), IngestJobType.FULL, "20260801",
                 "20261124", "RUN-1");
         assertThat(result.status()).isEqualTo("SUCCESS");
         // MAX_PAGES=1：即使首页是满页也不翻第二页
@@ -415,7 +418,7 @@ class IngestJobServiceTest {
                             new Object[]{"000001.SZ", sliceStarts[idx], 10.0, 11.0, 9.0})), JSON));
         }
 
-        IngestJobResult result = jobService.runJob(def("stock_stk_limit"), IngestJobService.JOB_BACKFILL,
+        IngestJobResult result = jobService.runJob(def("stock_stk_limit"), IngestJobType.BACKFILL,
                 "20260101", "20260131", "RUN-SLICE");
         assertThat(result.status()).isEqualTo("SUCCESS");
         assertThat(count("stock_stk_limit")).isEqualTo(4);
@@ -423,26 +426,24 @@ class IngestJobServiceTest {
     }
 
     @Test
-    void shareFloat同走8天切片避开offset上限() {
-        // 202110 实测单月 10.4 万行超 Tushare offset≤100000，share_float 与 stk_limit 同用
-        // month_slices_offset_guard：2026-01 切 1-8 / 9-16 / 17-24 / 25-31 四片
+    void shareFloat逐日切片避开offset上限() {
+        // 202110 实测单月 10.4 万行、2023-11 起单日解禁峰值 ~3.8 万行（8 天切片仍超 Tushare
+        // offset≤100000），share_float 注册 monthSliceDays=1：2026-01 逐日切 31 片
         String fields = "ts_code,ann_date,float_date,float_share,float_ratio,holder_name,share_type";
-        String[] sliceStarts = {"20260101", "20260109", "20260117", "20260125"};
-        String[] sliceEnds = {"20260108", "20260116", "20260124", "20260131"};
-        for (int i = 0; i < 4; i++) {
-            final int idx = i;
+        LocalDate day = LocalDate.of(2026, 1, 1);
+        for (int i = 0; i < 31; i++) {
+            String date = day.plusDays(i).format(DateTimeFormatter.ofPattern("yyyyMMdd"));
             server.expect(requestTo(URL))
-                    .andExpect(content().string(containsString("\"start_date\":\"" + sliceStarts[idx] + "\"")))
-                    .andExpect(content().string(containsString("\"end_date\":\"" + sliceEnds[idx] + "\"")))
+                    .andExpect(content().string(containsString("\"start_date\":\"" + date + "\"")))
+                    .andExpect(content().string(containsString("\"end_date\":\"" + date + "\"")))
                     .andRespond(withSuccess(TushareMockResponses.ok(fields, TushareMockResponses.rows(
-                            new Object[]{"000001.SZ", sliceStarts[idx], sliceStarts[idx], 100.0, 1.0,
-                                    "张三", "S"})), JSON));
+                            new Object[]{"000001.SZ", date, date, 100.0, 1.0, "张三", "S"})), JSON));
         }
 
-        IngestJobResult result = jobService.runJob(def("share_float"), IngestJobService.JOB_BACKFILL,
+        IngestJobResult result = jobService.runJob(def("share_float"), IngestJobType.BACKFILL,
                 "20260101", "20260131", "RUN-SF-SLICE");
         assertThat(result.status()).isEqualTo("SUCCESS");
-        assertThat(count("share_float")).isEqualTo(4);
+        assertThat(count("share_float")).isEqualTo(31);
         server.verify();
     }
 
@@ -464,7 +465,7 @@ class IngestJobServiceTest {
                             new Object[]{code, "20260106", "", "R"})), JSON));
         }
 
-        IngestJobResult result = jobService.runJob(def("stock_suspend_d"), IngestJobService.JOB_FULL, "20260101",
+        IngestJobResult result = jobService.runJob(def("stock_suspend_d"), IngestJobType.FULL, "20260101",
                 "20260131", "RUN-1");
         assertThat(result.status()).isEqualTo("SUCCESS");
         assertThat(count("stock_suspend_d")).as("降级路径应写入 per-stock 数据").isEqualTo(4);
@@ -477,7 +478,7 @@ class IngestJobServiceTest {
         server.expect(requestTo(URL))
                 .andRespond(withSuccess(TushareMockResponses.error(50101, "必填参数缺失"), JSON));
 
-        IngestJobResult result = jobService.runJob(def("daily"), IngestJobService.JOB_INCR, "20260105", "20260105",
+        IngestJobResult result = jobService.runJob(def("daily"), IngestJobType.INCR, "20260105", "20260105",
                 "RUN-FAIL");
         assertThat(result.status()).isEqualTo("FAILED");
         assertThat(result.errorMessage()).contains("50101");
@@ -511,7 +512,7 @@ class IngestJobServiceTest {
                 .andExpect(content().string(containsString("\"ts_code\":\"000002.SZ\"")))
                 .andRespond(withSuccess(TushareMockResponses.error(50101, "单股参数错误"), JSON));
 
-        IngestJobResult result = jobService.runJob(def("fina_indicator"), IngestJobService.JOB_INCR,
+        IngestJobResult result = jobService.runJob(def("fina_indicator"), IngestJobType.INCR,
                 "20200101", "20261231", "RUN-PARTIAL");
 
         assertThat(result.status()).isEqualTo("FAILED");
@@ -530,7 +531,7 @@ class IngestJobServiceTest {
         server.expect(requestTo(URL))
                 .andRespond(withSuccess(TushareMockResponses.ok(fields, List.of()), JSON));
 
-        IngestJobResult result = jobService.runJob(def("top_list"), IngestJobService.JOB_INCR,
+        IngestJobResult result = jobService.runJob(def("top_list"), IngestJobType.INCR,
                 "20260105", "20260105", "RUN-EMPTY-DAY");
 
         assertThat(result.status()).isEqualTo("SUCCESS");
@@ -547,7 +548,7 @@ class IngestJobServiceTest {
         server.expect(requestTo(URL))
                 .andRespond(withSuccess(TushareMockResponses.ok(fields, List.of()), JSON));
 
-        IngestJobResult result = jobService.runJob(def("repurchase"), IngestJobService.JOB_FULL,
+        IngestJobResult result = jobService.runJob(def("repurchase"), IngestJobType.FULL,
                 "20260101", "20260131", "RUN-EMPTY-MONTH");
 
         assertThat(result.status()).isEqualTo("SUCCESS");

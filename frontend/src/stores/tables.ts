@@ -18,6 +18,8 @@ export interface FetchOptions {
   silent?: boolean
   /** 不触发整页 loading（局部刷新） */
   background?: boolean
+  /** true 时后端强制重算总览快照（重查询 ~30s，请求超时放宽到 90s） */
+  force?: boolean
 }
 
 export const useTablesStore = defineStore('tables', () => {
@@ -98,7 +100,11 @@ export const useTablesStore = defineStore('tables', () => {
       error.value = null
     }
     try {
-      const data = await tablesApi.fetchTables({ silent: options.silent })
+      const data = await tablesApi.fetchTables({
+        silent: options.silent,
+        refresh: options.force,
+        timeoutMs: options.force ? 90_000 : undefined
+      })
       summary.value = data.summary ?? null
       list.value = Array.isArray(data.tables) ? data.tables : []
       loaded.value = true

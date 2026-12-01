@@ -60,9 +60,13 @@ public class StatsService {
 
         OpsViews.TodayJobs jobs = jobs(dayStart, dayEnd);
         long tushareCalls = tushareCallsToday(today);
-        OpsViews.TablesSummary summary = tableOpsService.overview().summary();
-        OpsViews.TodayTables tables = new OpsViews.TodayTables(
-                summary.total(), summary.healthy(), summary.lag(), summary.error(), summary.idle());
+        // 渐进渲染：只读总览快照（不触发 30s 重计算）；无快照时 tables 为 null，
+        // 前端健康度卡先渲染「—」，快照由 /api/ops/tables 请求路径异步填充后自动出现
+        OpsViews.TablesSummary summary = tableOpsService.cachedOverviewSummary();
+        OpsViews.TodayTables tables = summary == null
+                ? null
+                : new OpsViews.TodayTables(
+                        summary.total(), summary.healthy(), summary.lag(), summary.error(), summary.idle());
         OpsViews.TodayQuality quality = qualityCheckLogStore.latest()
                 .map(report -> new OpsViews.TodayQuality(report.result(), report.checkTime()))
                 .orElse(null);

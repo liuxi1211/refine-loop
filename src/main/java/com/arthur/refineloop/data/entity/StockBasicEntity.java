@@ -24,4 +24,13 @@ public class StockBasicEntity {
 
     /** 上市日期 {@code yyyyMMdd}。 */
     private String listDate;
+
+    /** 地域——{@code interpret_business_overview} 的画像口径，其余调用方不映射（恒为 null）。 */
+    private String area;
+
+    /** 所属行业（Tushare 申万口径）——{@code interpret_business_overview} 的画像口径，其余调用方不映射（恒为 null）。 */
+    private String industry;
+
+    /** 市场（主板/创业板等）——{@code interpret_business_overview} 的画像口径，其余调用方不映射（恒为 null）。 */
+    private String market;
 }

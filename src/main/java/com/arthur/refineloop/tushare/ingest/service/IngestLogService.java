@@ -1,6 +1,7 @@
 package com.arthur.refineloop.tushare.ingest.service;
 
 import com.arthur.refineloop.tushare.ingest.dto.IngestJobView;
+import com.arthur.refineloop.tushare.ingest.model.IngestJobType;
 import com.arthur.refineloop.common.PageResult;
 import com.arthur.refineloop.common.page.PageQuery;
 import com.arthur.refineloop.common.page.PageResults;
@@ -43,7 +44,7 @@ public class IngestLogService implements IngestLogQueryService {
         entity.setTableName(table);
         entity.setJobType(jobType);
         entity.setRangeParams(rangeParams);
-        entity.setStatus("RUNNING");
+        entity.setStatus(IngestJobStatus.RUNNING.code());
         entity.setRowsFetched(0L);
         entity.setRowsWritten(0L);
         entity.setRetryCount(0);
@@ -61,7 +62,7 @@ public class IngestLogService implements IngestLogQueryService {
         entity.setTableName(table);
         entity.setJobType(jobType);
         entity.setRangeParams(rangeParams);
-        entity.setStatus("SKIPPED");
+        entity.setStatus(IngestJobStatus.SKIPPED.code());
         entity.setRowsFetched(0L);
         entity.setRowsWritten(0L);
         entity.setRetryCount(0);
@@ -94,7 +95,7 @@ public class IngestLogService implements IngestLogQueryService {
                             LocalDateTime endTime) {
         IngestLogEntity patch = new IngestLogEntity();
         patch.setId(id);
-        patch.setStatus("SUCCESS");
+        patch.setStatus(IngestJobStatus.SUCCESS.code());
         patch.setRowsFetched(rowsFetched);
         patch.setRowsWritten(rowsWritten);
         patch.setEndTime(endTime);
@@ -106,7 +107,7 @@ public class IngestLogService implements IngestLogQueryService {
                            LocalDateTime startTime, LocalDateTime endTime) {
         IngestLogEntity patch = new IngestLogEntity();
         patch.setId(id);
-        patch.setStatus("FAILED");
+        patch.setStatus(IngestJobStatus.FAILED.code());
         patch.setRowsFetched(rowsFetched);
         patch.setRowsWritten(rowsWritten);
         patch.setRetryCount(retryCount);
@@ -129,7 +130,7 @@ public class IngestLogService implements IngestLogQueryService {
         for (IngestLogEntity job : activeJobs) {
             IngestLogEntity patch = new IngestLogEntity();
             patch.setId(job.getId());
-            patch.setStatus("FAILED");
+            patch.setStatus(IngestJobStatus.FAILED.code());
             patch.setEndTime(LocalDateTime.now(clock));
             patch.setErrorMsg(abbreviate("服务重启，作业中断；已写入部分数据，请核对后重试"));
             mapper.updateById(patch);
@@ -194,7 +195,7 @@ public class IngestLogService implements IngestLogQueryService {
     public Optional<IngestJobView> lastFullBackfill(String table) {
         List<IngestLogEntity> rows = mapper.selectList(Wrappers.<IngestLogEntity>lambdaQuery()
                 .eq(IngestLogEntity::getTableName, table)
-                .in(IngestLogEntity::getJobType, "FULL", "BACKFILL")
+                .in(IngestLogEntity::getJobType, IngestJobType.FULL.code(), IngestJobType.BACKFILL.code())
                 .orderByDesc(IngestLogEntity::getId)
                 .last("LIMIT 1"));
         return rows.stream().findFirst().map(IngestLogService::toView);

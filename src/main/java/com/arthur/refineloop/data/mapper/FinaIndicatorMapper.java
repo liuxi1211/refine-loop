@@ -37,4 +37,22 @@ public interface FinaIndicatorMapper {
     List<FinaIndicatorEntity> selectWindow(@Param("tsCodes") List<String> tsCodes,
                                            @Param("startDate") String startDate,
                                            @Param("endDate") String endDate);
+
+    /**
+     * 单标的在报告期 {@code [startDate, endDate]} 内的增长质量口径行（含毛利率与资产负债率）。
+     *
+     * <p>服务于 {@code interpret_fundamental_quality}（单标的解读，与批量版 {@link #selectWindow}
+     * 分开：本方法额外取 {@code grossprofit_margin / debt_to_assets}，批量调用方不需要这两列，
+     * 独立成方法避免把宽查询带进 S1 的每页 50 标的热路径）。
+     *
+     * @return 按 end_date 升序的行
+     */
+    @Select("SELECT ts_code, end_date, roe, or_yoy, dt_netprofit_yoy, grossprofit_margin, debt_to_assets "
+            + "FROM fina_indicator "
+            + "WHERE ts_code = #{tsCode} "
+            + "AND end_date >= #{startDate} AND end_date <= #{endDate} "
+            + "ORDER BY end_date")
+    List<FinaIndicatorEntity> selectQualityWindow(@Param("tsCode") String tsCode,
+                                                  @Param("startDate") String startDate,
+                                                  @Param("endDate") String endDate);
 }

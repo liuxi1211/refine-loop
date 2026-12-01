@@ -18,9 +18,18 @@ import java.util.Map;
  * <p>{@code options} 取值约定（T4 读取）：{@code stock_status}、{@code exchanges}、{@code freq}、
  * {@code codeSource}（{@code index_basic} / {@code sw_industry} / {@code core_index}=核心宽基+申万一级）、
  * {@code param}、{@code paramSrc}、{@code indexCodeLoop}、{@code dedup}、
- * {@code special}、{@code disabledReason}；无特殊标记为不可变空 Map。
+ * {@code special}、{@code disabledReason}、{@code noDateParams}（API 不支持 start_date/end_date，
+ * per-stock 拉取时不传日期参数）；无特殊标记为不可变空 Map。
  */
 public final class TushareTableRegistry {
+
+    /**
+     * 核心指数清单（7 宽基 + 31 申万一级之外的兜底宽基子集）：{@code codeSource=core_index} 的代码来源。
+     *
+     * <p>全市场 1.2w+ 指数逐只拉日线数据量不可控，只保留分析所需子集；index_basic 为空时也以此兜底。
+     */
+    public static final List<String> CORE_INDEX_CODES = List.of(
+            "000001.SH", "399001.SZ", "000300.SH", "000905.SH", "000852.SH", "399006.SZ", "000016.SH");
 
     /** 41 张 Tushare 表定义（顺序 = 契约 §4.2）。 */
     public static final List<TableDef> ALL;
@@ -182,7 +191,8 @@ public final class TushareTableRegistry {
                 "ts_code",
                 "cash_div=元/股 stk_div=股/股 base_share=万股",
                 "ts_code,end_date,ann_date,div_proc,stk_div,stk_bo_rate,stk_co_rate,cash_div,cash_div_tax,record_date,ex_date,pay_date,div_listdate,imp_ann_date,base_date,base_share",
-                Map.of()));
+                // dividend API 不支持 start_date/end_date（传了返回空集），per-stock 全量按 ts_code 拉
+                Map.of("noDateParams", true)));
         defs.add(def(
                 "fina_indicator",
                 "fina_indicator",
@@ -294,7 +304,8 @@ public final class TushareTableRegistry {
                 "ts_code",
                 "金额=元",
                 "ts_code,end_date,bz_item,bz_code,bz_sales,bz_profit,bz_cost,curr_type,update_flag",
-                Map.of("special", "fina_mainbz_per_stock_full_history")));
+                // fina_mainbz 单股全历史（API 不支持日期参数），保留原 special 标记
+                Map.of("special", "fina_mainbz_per_stock_full_history", "noDateParams", true)));
         defs.add(def(
                 "disclosure_date",
                 "disclosure_date",
@@ -378,9 +389,10 @@ public final class TushareTableRegistry {
                 "ts_code",
                 "float_share=股 float_ratio=%",
                 "ts_code,ann_date,float_date,float_share,float_ratio,holder_name,share_type",
-                // 实测 202110 单月 10.4 万行、202103 8.4 万行，超 Tushare offset≤100000 上限，
-                // 拉取时按 8 天小片切分（同 stk_limit，见 IngestJobService monthSlicesOffsetGuard）
-                Map.of("special", "month_slices_offset_guard")));
+                // 实测 202110 单月 10.4 万行、2023-11 起解禁量暴涨（单日峰值 ~3.8 万行，8 天切片仍超
+                // offset≤100000 上限），拉取时按月切片且 monthSliceDays=1 逐日拉取
+                // （见 IngestJobService monthSlicesOffsetGuard / monthSliceDays）
+                Map.of("special", "month_slices_offset_guard", "monthSliceDays", 1)));
         defs.add(def(
                 "pledge_stat",
                 "pledge_stat",
@@ -408,7 +420,7 @@ public final class TushareTableRegistry {
                 "ts_code",
                 "质押数量=万股 比例=%",
                 "ts_code,ann_date,holder_name,pledge_amount,start_date,end_date,is_release,release_date,pledgor,holding_amount,pledged_amount,p_total_ratio,h_total_ratio,is_buyback",
-                Map.of()));
+                Map.of("noDateParams", true)));
         defs.add(def(
                 "repurchase",
                 "repurchase",
@@ -436,7 +448,7 @@ public final class TushareTableRegistry {
                 "ts_code",
                 "hold_amount=股 比例=%",
                 "ts_code,ann_date,end_date,holder_name,hold_amount,hold_ratio,hold_float_ratio,hold_change,holder_type",
-                Map.of()));
+                Map.of("noDateParams", true)));
         defs.add(def(
                 "top10_floatholders",
                 "top10_floatholders",
@@ -450,7 +462,7 @@ public final class TushareTableRegistry {
                 "ts_code",
                 "hold_amount=股 比例=%",
                 "ts_code,ann_date,end_date,holder_name,hold_amount,hold_ratio,hold_float_ratio,hold_change,holder_type",
-                Map.of()));
+                Map.of("noDateParams", true)));
         defs.add(def(
                 "stk_holdertrade",
                 "stk_holdertrade",
@@ -459,7 +471,10 @@ public final class TushareTableRegistry {
                 IngestStrategy.PER_STOCK,
                 WriteMode.UPSERT,
                 List.of("ts_code", "ann_date", "holder_name", "in_de", "begin_date", "close_date"),
-                5000, 10, 180,
+                // 官方「单次最大提取3000行」（doc_id=175）：pageSize 必须 ≤3000，否则超上限部分被静默截断
+                // （实证：300750.SZ 真实 3165 行，DB 只落 3000）。官方限速 100 次/分钟（40203 实证），
+                // 运维展示用；实际限流读 ratelimit.yml（90）。
+                3000, 10, 90,
                 "ann_date",
                 "ts_code",
                 "change_vol=万股 比例=%",
@@ -478,7 +493,7 @@ public final class TushareTableRegistry {
                 "ts_code",
                 "holder_num=户",
                 "ts_code,ann_date,end_date,holder_num",
-                Map.of()));
+                Map.of("noDateParams", true)));
         defs.add(def(
                 "report_rc",
                 "report_rc",

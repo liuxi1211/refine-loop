@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "interpret_valuation 判断块（v1）：维度级判断 + 口径适配摘要（无主判断字段）",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "unit_id",
+    "unit_version",
+    "stock_code",
+    "trade_date",
+    "dimension",
+    "conclusion",
+    "confidence",
+    "facts_used",
+    "logic_tags",
+    "data_gaps",
+    "structured_summary"
+  ],
+  "properties": {
+    "unit_id": {
+      "type": "string",
+      "const": "interpret_valuation",
+      "description": "必须与执行单元一致（SchemaValidator 额外硬比对）"
+    },
+    "unit_version": {
+      "type": "string",
+      "pattern": "^v\\d+(\\.\\d+)?$"
+    },
+    "stock_code": {
+      "type": "string",
+      "pattern": "^\\d{6}\\.(SH|SZ|BJ)$"
+    },
+    "trade_date": {
+      "type": "string",
+      "pattern": "^\\d{8}$"
+    },
+    "dimension": {
+      "type": "string",
+      "enum": ["valuation"]
+    },
+    "conclusion": {
+      "type": "string",
+      "enum": ["明显偏低", "偏低", "合理", "偏高", "明显偏高"],
+      "description": "估值位置五档"
+    },
+    "confidence": {
+      "type": "string",
+      "enum": ["高", "中", "低"]
+    },
+    "facts_used": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["metric", "value", "unit"],
+        "properties": {
+          "metric": {
+            "type": "string",
+            "pattern": "^valuation_fact\\."
+          },
+          "value": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "logic_tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "data_gaps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "structured_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["main_metric", "position", "revaluation_triggers"],
+      "properties": {
+        "main_metric": {
+          "type": "string",
+          "enum": ["PE", "PS", "PB"],
+          "description": "口径适配结论（供下游主判断单元消费）"
+        },
+        "position": {
+          "type": "string",
+          "enum": ["明显偏低", "偏低", "合理", "偏高", "明显偏高"],
+          "description": "必须与 conclusion 一致"
+        },
+        "revaluation_triggers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

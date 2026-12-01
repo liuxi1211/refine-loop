@@ -1,0 +1,4 @@
+{
+  "description": "interpret_business_overview v1 的单元特有 L3 规则（空集：维度级判断的档位纪律、词表约束与摘要形状由 Schema/词表/prompt 覆盖；M1 无已注册的 JudgmentRule 实现，主判断特有规则属 T15 单元9）。新增规则只加实现与 id，不改校验链。",
+  "rules": []
+}

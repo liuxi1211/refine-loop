@@ -1,14 +1,13 @@
 package com.arthur.refineloop.tushare.ingest.service;
 
 import com.arthur.refineloop.tushare.ingest.model.TableDef;
-import com.arthur.refineloop.tushare.ingest.model.TableGroup;
+import com.arthur.refineloop.tushare.ingest.model.IngestJobType;
 import com.arthur.refineloop.tushare.ingest.dto.IngestJobResult;
 import com.arthur.refineloop.tushare.ingest.dto.IngestJobView;
 import com.arthur.refineloop.tushare.ingest.dto.LayerProgress;
 import com.arthur.refineloop.tushare.ingest.dto.TableJobProgress;
 import com.arthur.refineloop.tushare.ingest.dto.OrchestrationProgress;
 import com.arthur.refineloop.tushare.ingest.dto.IngestJobFailedEvent;
-import com.arthur.refineloop.tushare.ingest.registry.TushareTableRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
@@ -16,14 +15,13 @@ import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 每日接入编排：按依赖分层调度（维表层 → 行情层 → 财务与事件层）。
@@ -41,20 +39,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class IngestOrchestrator {
 
     private static final Logger log = LoggerFactory.getLogger(IngestOrchestrator.class);
-    private static final DateTimeFormatter RUN_ID_FMT = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
-
-    public static final String LAYER_DIMENSION = "维表层";
-    public static final String LAYER_QUOTE = "行情层";
-    public static final String LAYER_FINANCE_EVENT = "财务与事件层";
 
     private final IngestJobService jobService;
     private final IngestLogService ingestLogService;
     private final SysConfigService sysConfigService;
     private final ApplicationEventPublisher eventPublisher;
+    private final IngestRunIdGenerator runIdGenerator;
     private final Clock clock;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final AtomicInteger runSeq = new AtomicInteger();
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "ingest-orchestrator");
         t.setDaemon(true);
@@ -64,11 +57,12 @@ public class IngestOrchestrator {
 
     public IngestOrchestrator(IngestJobService jobService, IngestLogService ingestLogService,
                               SysConfigService sysConfigService, ApplicationEventPublisher eventPublisher,
-                              Clock clock) {
+                              IngestRunIdGenerator runIdGenerator, Clock clock) {
         this.jobService = jobService;
         this.ingestLogService = ingestLogService;
         this.sysConfigService = sysConfigService;
         this.eventPublisher = eventPublisher;
+        this.runIdGenerator = runIdGenerator;
         this.clock = clock;
     }
 
@@ -86,7 +80,7 @@ public class IngestOrchestrator {
         if (!running.compareAndSet(false, true)) {
             return Optional.empty();
         }
-        String runId = newRunId("R");
+        String runId = runIdGenerator.next("R");
         RunProgress progress = buildRunProgress(runId, "DAILY");
         currentProgress = progress;
         executor.execute(() -> {
@@ -107,7 +101,7 @@ public class IngestOrchestrator {
         if (!running.compareAndSet(false, true)) {
             throw new IllegalStateException("已有编排正在运行，拒绝重复触发");
         }
-        String runId = newRunId("R");
+        String runId = runIdGenerator.next("R");
         RunProgress progress = buildRunProgress(runId, "CLI");
         currentProgress = progress;
         try {
@@ -139,16 +133,16 @@ public class IngestOrchestrator {
         LocalDateTime startedAt = LocalDateTime.now(clock);
         progress.start(startedAt);
         log.info("每日编排开始 runId={} 共 {} 表", progress.runId, progress.tables.size());
-        for (LayerDef layer : layers()) {
-            for (TableDef def : layer.defs) {
+        for (IngestLayers.Layer layer : IngestLayers.all()) {
+            for (TableDef def : layer.defs()) {
                 if (!sysConfigService.dailyEnabled(def.tableName(), def.dailyEnabledByDefault())) {
                     progress.update(def.tableName(), p -> {
-                        p.status = "SKIPPED";
+                        p.status = IngestJobStatus.SKIPPED.code();
                         p.finishedAt = LocalDateTime.now(clock);
                         p.errorMsg = "每日增量已关闭/停用";
                     });
                     try {
-                        ingestLogService.createSkipped(progress.runId, def.tableName(), IngestJobService.JOB_INCR,
+                        ingestLogService.createSkipped(progress.runId, def.tableName(), IngestJobType.INCR.code(),
                                 "-", "每日增量已关闭/停用（注册表默认或 sys_config 覆盖）");
                     } catch (Exception e) {
                         log.warn("记录 SKIPPED 失败 table={}: {}", def.tableName(), e.getMessage());
@@ -156,10 +150,10 @@ public class IngestOrchestrator {
                     continue;
                 }
                 progress.update(def.tableName(), p -> {
-                    p.status = "RUNNING";
+                    p.status = IngestJobStatus.RUNNING.code();
                     p.startedAt = LocalDateTime.now(clock);
                 });
-                IngestJobResult result = jobService.runJob(def, IngestJobService.JOB_INCR, null, null,
+                IngestJobResult result = jobService.runJob(def, IngestJobType.INCR, null, null,
                         progress.runId);
                 progress.update(def.tableName(), p -> {
                     p.status = result.status();
@@ -168,36 +162,23 @@ public class IngestOrchestrator {
                     p.finishedAt = LocalDateTime.now(clock);
                     p.errorMsg = result.errorMessage();
                 });
-                if ("FAILED".equals(result.status())) {
+                if (IngestJobStatus.FAILED.code().equals(result.status())) {
                     eventPublisher.publishEvent(new IngestJobFailedEvent(progress.runId, def.tableName(),
-                            IngestJobService.JOB_INCR, result.errorMessage(), LocalDateTime.now(clock)));
+                            IngestJobType.INCR.code(), result.errorMessage(), LocalDateTime.now(clock)));
                 }
             }
         }
-        boolean anyFailed = progress.tables.stream().anyMatch(t -> "FAILED".equals(t.status));
-        progress.finish(anyFailed ? "FAILED" : "SUCCESS", LocalDateTime.now(clock));
+        boolean anyFailed = progress.tables.stream().anyMatch(t -> IngestJobStatus.FAILED.code().equals(t.status));
+        progress.finish(anyFailed ? IngestJobStatus.FAILED.code() : IngestJobStatus.SUCCESS.code(),
+                LocalDateTime.now(clock));
         log.info("每日编排结束 runId={} status={}", progress.runId, progress.status);
-    }
-
-    private List<LayerDef> layers() {
-        List<TableDef> financeEvent = new ArrayList<>();
-        financeEvent.addAll(TushareTableRegistry.byGroup(TableGroup.FINANCE));
-        financeEvent.addAll(TushareTableRegistry.byGroup(TableGroup.EVENT));
-        financeEvent.addAll(TushareTableRegistry.byGroup(TableGroup.INDEX_MARKET));
-        return List.of(
-                new LayerDef(LAYER_DIMENSION, TushareTableRegistry.byGroup(TableGroup.DIMENSION)),
-                new LayerDef(LAYER_QUOTE, TushareTableRegistry.byGroup(TableGroup.QUOTE)),
-                new LayerDef(LAYER_FINANCE_EVENT, financeEvent));
-    }
-
-    private record LayerDef(String layer, List<TableDef> defs) {
     }
 
     private RunProgress buildRunProgress(String runId, String triggerType) {
         List<TableProgress> tables = new ArrayList<>();
-        for (LayerDef layer : layers()) {
-            for (TableDef def : layer.defs) {
-                tables.add(new TableProgress(def.tableName(), layer.layer));
+        for (IngestLayers.Layer layer : IngestLayers.all()) {
+            for (TableDef def : layer.defs()) {
+                tables.add(new TableProgress(def.tableName(), layer.name()));
             }
         }
         return new RunProgress(runId, triggerType, tables);
@@ -224,16 +205,18 @@ public class IngestOrchestrator {
                 p.errorMsg = job.errorMsg();
             });
         }
-        LocalDateTime startedAt = jobs.stream().map(IngestJobView::createdAt).filter(java.util.Objects::nonNull)
+        LocalDateTime startedAt = jobs.stream().map(IngestJobView::createdAt).filter(Objects::nonNull)
                 .min(LocalDateTime::compareTo).orElse(null);
-        LocalDateTime finishedAt = jobs.stream().map(IngestJobView::endTime).filter(java.util.Objects::nonNull)
+        LocalDateTime finishedAt = jobs.stream().map(IngestJobView::endTime).filter(Objects::nonNull)
                 .max(LocalDateTime::compareTo).orElse(null);
-        boolean anyFailed = jobs.stream().anyMatch(j -> "FAILED".equals(j.status()));
+        boolean anyFailed = jobs.stream().anyMatch(j -> IngestJobStatus.FAILED.code().equals(j.status()));
         progress.start(startedAt);
         boolean incomplete = progress.tables.stream()
-                .anyMatch(table -> "PENDING".equals(table.status) || "RUNNING".equals(table.status));
+                .anyMatch(table -> !IngestJobStatus.from(table.status).map(IngestJobStatus::isTerminal)
+                        .orElse(false));
         // 缺失表或非终态行都说明上次编排未完整结束，不能把「有日志」当成「全部成功」
-        progress.finish(anyFailed || incomplete ? "FAILED" : "SUCCESS", finishedAt);
+        progress.finish(anyFailed || incomplete ? IngestJobStatus.FAILED.code() : IngestJobStatus.SUCCESS.code(),
+                finishedAt);
         return Optional.of(progress);
     }
 
@@ -241,11 +224,6 @@ public class IngestOrchestrator {
         RunProgress progress = buildRunProgress("-", "NONE");
         progress.finish("IDLE", null);
         return progress.snapshot(false);
-    }
-
-    private String newRunId(String prefix) {
-        String suffix = Integer.toHexString(runSeq.incrementAndGet() & 0xFFFF);
-        return prefix + LocalDateTime.now(clock).format(RUN_ID_FMT) + "-" + suffix;
     }
 
     /** 内部可变进度（单写线程 + 同步读快照）。 */
@@ -290,7 +268,8 @@ public class IngestOrchestrator {
             int failed = 0;
             int run = 0;
             int pending = 0;
-            List<String> layerOrder = List.of(LAYER_DIMENSION, LAYER_QUOTE, LAYER_FINANCE_EVENT);
+            List<String> layerOrder = List.of(IngestLayers.DIMENSION, IngestLayers.QUOTE,
+                    IngestLayers.FINANCE_EVENT);
             for (String layerName : layerOrder) {
                 List<TableJobProgress> layerTables = new ArrayList<>();
                 int lDone = 0;
@@ -303,11 +282,13 @@ public class IngestOrchestrator {
                     }
                     layerTables.add(new TableJobProgress(p.table, p.status, p.rowsWritten, p.durationMs,
                             p.startedAt, p.finishedAt, p.errorMsg));
-                    switch (p.status) {
-                        case "SUCCESS", "SKIPPED" -> lDone++;
-                        case "FAILED" -> lFailed++;
-                        case "RUNNING" -> lRun++;
-                        default -> lPending++;
+                    // 未知状态一律按 PENDING 归类（不该出现，防御处理）
+                    IngestJobStatus status = IngestJobStatus.from(p.status).orElse(IngestJobStatus.PENDING);
+                    switch (status) {
+                        case SUCCESS, SKIPPED -> lDone++;
+                        case FAILED -> lFailed++;
+                        case RUNNING -> lRun++;
+                        case PENDING -> lPending++;
                     }
                 }
                 done += lDone;

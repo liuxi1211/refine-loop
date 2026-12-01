@@ -1,0 +1,4 @@
+{
+  "description": "interpret_valuation v1 的单元特有 L3 规则（空集：口径适配/降级阈值纪律由 prompt 承载，position 与 conclusion 的一致性由 Schema 枚举 + prompt 约束；M1 无已注册的 JudgmentRule 实现，主判断特有规则属 T15 单元9）。新增规则只加实现与 id，不改校验链。",
+  "rules": []
+}

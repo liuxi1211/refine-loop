@@ -28,8 +28,12 @@ public class RateLimiterRegistry {
     private static final Logger log = LoggerFactory.getLogger(RateLimiterRegistry.class);
     private static final long MINUTE_MILLIS = 60_000L;
 
-    /** 低于该阈值的接口不做 Guava 平滑（自然分钟窗口已足够）。 */
-    private static final int SMOOTHING_MIN_LIMIT = 120;
+    /** 低于该阈值的接口不做 Guava 平滑（自然分钟窗口已足够）。
+     *  <p>实测教训：阈值须低于最小高频档（如 stk_holdertrade 官方 100 次/分钟、配置 90）——
+     *  高并发虚拟线程在自然分钟翻转瞬间全部放行，Tushare 按滚动 60s 窗口执法，
+     *  相邻两分钟的边界突发会被同一滚动窗口罩住而触发 40203（stk_holdertrade 连续两作业实证）。
+     *  取 60：≥60 次/分钟的接口一律平滑出流，report_rc（1 次/分钟）等低频接口不受影响。 */
+    private static final int SMOOTHING_MIN_LIMIT = 60;
 
     private final RateLimitProperties props;
     private final Clock clock;

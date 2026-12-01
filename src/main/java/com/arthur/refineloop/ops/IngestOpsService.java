@@ -5,8 +5,8 @@ import com.arthur.refineloop.common.PageResult;
 import com.arthur.refineloop.common.page.PageQuery;
 import com.arthur.refineloop.tushare.ingest.dto.IngestJobView;
 import com.arthur.refineloop.tushare.ingest.dto.IngestTriggerAck;
+import com.arthur.refineloop.tushare.ingest.model.IngestJobType;
 import com.arthur.refineloop.tushare.ingest.service.IngestFacade;
-import com.arthur.refineloop.tushare.ingest.service.IngestJobService;
 import com.arthur.refineloop.tushare.ingest.service.IngestJobStatus;
 import com.arthur.refineloop.tushare.ingest.service.IngestLogQueryService;
 import org.springframework.stereotype.Service;
@@ -37,7 +37,7 @@ public class IngestOpsService {
     /** 单表增量触发（jobType=INCR；编排运行中由 {@link IngestFacade} 实现抛 409）。 */
     public IngestTriggerAck triggerIncr(String table) {
         OpsParams.requireTable(table);
-        return ingestFacade.triggerSingleTable(table, IngestJobService.JOB_INCR, null, null);
+        return ingestFacade.triggerSingleTable(table, IngestJobType.INCR.code(), null, null);
     }
 
     /**
@@ -63,7 +63,7 @@ public class IngestOpsService {
         String normalizedStart = OpsParams.optionalDate(start, "start");
         String normalizedEnd = OpsParams.optionalDate(end, "end");
         OpsParams.requireRangeOrder(normalizedStart, normalizedEnd);
-        return ingestFacade.triggerSingleTable(table, IngestJobService.JOB_BACKFILL, normalizedStart,
+        return ingestFacade.triggerSingleTable(table, IngestJobType.BACKFILL.code(), normalizedStart,
                 normalizedEnd);
     }
 

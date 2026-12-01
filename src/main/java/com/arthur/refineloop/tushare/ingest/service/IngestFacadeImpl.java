@@ -1,7 +1,7 @@
 package com.arthur.refineloop.tushare.ingest.service;
 
 import com.arthur.refineloop.tushare.ingest.model.TableDef;
-import com.arthur.refineloop.tushare.ingest.model.TableGroup;
+import com.arthur.refineloop.tushare.ingest.model.IngestJobType;
 import com.arthur.refineloop.tushare.ingest.dto.IngestJobView;
 import com.arthur.refineloop.tushare.ingest.dto.IngestTriggerAck;
 import com.arthur.refineloop.tushare.ingest.dto.BackfillPlan;
@@ -14,11 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import java.time.Clock;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -26,7 +22,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * {@link IngestFacade} 实现：运维 API 的接入动作入口。
@@ -38,7 +33,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class IngestFacadeImpl implements IngestFacade {
 
     private static final Logger log = LoggerFactory.getLogger(IngestFacadeImpl.class);
-    private static final DateTimeFormatter ID_FMT = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
     /** 初始回填「标准方案」10 表（对应原型向导）。 */
     public static final List<String> STANDARD_BACKFILL_TABLES = List.of(
@@ -50,10 +44,9 @@ public class IngestFacadeImpl implements IngestFacade {
     private final IngestOrchestrator orchestrator;
     private final IngestLogService ingestLogService;
     private final SysConfigService sysConfigService;
+    private final IngestRunIdGenerator runIdGenerator;
     private final IngestProperties props;
-    private final Clock clock;
 
-    private final AtomicInteger seq = new AtomicInteger();
     /** 已入队但尚未结束的表：既用于重复提交 409，也用于与每日编排互斥。 */
     private final Set<String> inFlightTables = ConcurrentHashMap.newKeySet();
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
@@ -64,13 +57,13 @@ public class IngestFacadeImpl implements IngestFacade {
 
     public IngestFacadeImpl(IngestJobService jobService, IngestOrchestrator orchestrator,
                             IngestLogService ingestLogService, SysConfigService sysConfigService,
-                            IngestProperties props, Clock clock) {
+                            IngestRunIdGenerator runIdGenerator, IngestProperties props) {
         this.jobService = jobService;
         this.orchestrator = orchestrator;
         this.ingestLogService = ingestLogService;
         this.sysConfigService = sysConfigService;
+        this.runIdGenerator = runIdGenerator;
         this.props = props;
-        this.clock = clock;
     }
 
     @Override
@@ -89,19 +82,19 @@ public class IngestFacadeImpl implements IngestFacade {
     @Override
     public IngestTriggerAck triggerSingleTable(String table, String jobType, String start, String end) {
         TableDef def = requireTable(table);
-        String normalizedType = normalizeJobType(jobType);
+        IngestJobType normalizedType = normalizeJobType(jobType);
         if (orchestrator.isRunning()) {
             throw ApiException.conflict("每日编排运行中，单表作业暂不可触发（避免同表并发写），请稍后重试");
         }
         return submit(def, normalizedType, start, end, "已接受单表作业（" + def.tableName() + " / "
-                + normalizedType + "），异步执行中");
+                + normalizedType.code() + "），异步执行中");
     }
 
     @Override
     public IngestTriggerAck retryJob(long ingestLogId) {
         IngestJobView job = ingestLogService.findById(ingestLogId)
                 .orElseThrow(() -> ApiException.notFound("作业不存在: " + ingestLogId));
-        if (!"FAILED".equals(job.status())) {
+        if (!IngestJobStatus.FAILED.code().equals(job.status())) {
             throw ApiException.badRequest("仅 FAILED 作业可重试，当前状态: " + job.status());
         }
         TableDef def = requireTable(job.tableName());
@@ -124,20 +117,13 @@ public class IngestFacadeImpl implements IngestFacade {
         List<String> selected;
         switch (normalizedMode) {
             case "standard" -> selected = new ArrayList<>(STANDARD_BACKFILL_TABLES);
-            case "all" -> {
-                selected = new ArrayList<>();
-                for (TableDef def : TushareTableRegistry.ALL) {
-                    selected.add(def.tableName());
-                }
-            }
+            case "all" -> selected = TushareTableRegistry.ALL.stream()
+                    .map(TableDef::tableName).toList();
             case "custom" -> {
                 if (tables == null || tables.isEmpty()) {
                     throw ApiException.badRequest("custom 模式必须提供 tables 自选表清单");
                 }
-                selected = new ArrayList<>();
-                for (String table : tables) {
-                    selected.add(requireTable(table).tableName());
-                }
+                selected = tables.stream().map(t -> requireTable(t).tableName()).toList();
             }
             default -> throw ApiException.badRequest("不支持的 mode: " + mode + "（可选 standard/all/custom）");
         }
@@ -147,8 +133,7 @@ public class IngestFacadeImpl implements IngestFacade {
             List<String> batch = selected.subList(i, Math.min(selected.size(), i + BATCHES_PER_NIGHT));
             batches.add(new BackfillPlan.PlanBatch(night++, new ArrayList<>(batch)));
         }
-        String planId = "BF-" + LocalDateTime.now(clock).format(ID_FMT) + "-"
-                + Integer.toHexString(seq.incrementAndGet() & 0xFFFF);
+        String planId = runIdGenerator.next("BF-");
         String message = "回填计划已生成（共 " + selected.size() + " 表 / " + batches.size()
                 + " 晚，未自动执行）；可按晚触发单表回填，或使用 CLI: --ingest.full=<tables> 执行";
         try {
@@ -161,13 +146,12 @@ public class IngestFacadeImpl implements IngestFacade {
         return new BackfillPlan(planId, normalizedMode, selected, batches, message);
     }
 
-    private IngestTriggerAck submit(TableDef def, String jobType, String start, String end, String message) {
+    private IngestTriggerAck submit(TableDef def, IngestJobType jobType, String start, String end, String message) {
         String table = def.tableName();
         if (!inFlightTables.add(table)) {
             throw ApiException.conflict("该表已有单表作业在队列中或运行中：" + table + "，请勿重复提交");
         }
-        String runId = "M" + LocalDateTime.now(clock).format(ID_FMT) + "-"
-                + Integer.toHexString(seq.incrementAndGet() & 0xFFFF);
+        String runId = runIdGenerator.next("M");
         try {
             executor.execute(() -> {
                 try {
@@ -193,16 +177,12 @@ public class IngestFacadeImpl implements IngestFacade {
         return def;
     }
 
-    private static String normalizeJobType(String jobType) {
+    private static IngestJobType normalizeJobType(String jobType) {
         if (jobType == null || jobType.isBlank()) {
-            return IngestJobService.JOB_INCR;
+            return IngestJobType.INCR;
         }
-        String normalized = jobType.trim().toUpperCase();
-        if (!normalized.equals(IngestJobService.JOB_INCR) && !normalized.equals(IngestJobService.JOB_FULL)
-                && !normalized.equals(IngestJobService.JOB_BACKFILL)) {
-            throw ApiException.badRequest("不支持的 jobType: " + jobType + "（可选 INCR/FULL/BACKFILL）");
-        }
-        return normalized;
+        return IngestJobType.from(jobType).orElseThrow(() -> ApiException.badRequest(
+                "不支持的 jobType: " + jobType + "（可选 " + String.join("/", IngestJobType.codes()) + "）"));
     }
 
     private static String[] parseRange(String rangeParams) {
@@ -215,23 +195,7 @@ public class IngestFacadeImpl implements IngestFacade {
 
     /** 供编排/CLI 复用的分层顺序与表数说明。 */
     public Map<String, List<String>> layerTableNames() {
-        Map<String, List<String>> map = new LinkedHashMap<>();
-        map.put(IngestOrchestrator.LAYER_DIMENSION, names(TushareTableRegistry.byGroup(TableGroup.DIMENSION)));
-        map.put(IngestOrchestrator.LAYER_QUOTE, names(TushareTableRegistry.byGroup(TableGroup.QUOTE)));
-        List<TableDef> third = new ArrayList<>();
-        third.addAll(TushareTableRegistry.byGroup(TableGroup.FINANCE));
-        third.addAll(TushareTableRegistry.byGroup(TableGroup.EVENT));
-        third.addAll(TushareTableRegistry.byGroup(TableGroup.INDEX_MARKET));
-        map.put(IngestOrchestrator.LAYER_FINANCE_EVENT, names(third));
-        return map;
-    }
-
-    private static List<String> names(List<TableDef> defs) {
-        List<String> names = new ArrayList<>(defs.size());
-        for (TableDef def : defs) {
-            names.add(def.tableName());
-        }
-        return names;
+        return IngestLayers.tableNameMap();
     }
 
     @PreDestroy

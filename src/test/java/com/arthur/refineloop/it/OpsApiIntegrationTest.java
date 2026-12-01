@@ -36,7 +36,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK, properties = {
         "spring.datasource.url=jdbc:sqlite:./target/test-db/ops_it.db?journal_mode=WAL&busy_timeout=5000"
                 + "&date_class=TEXT&foreign_keys=on&synchronous=NORMAL",
-        "tushare.token="
+        "tushare.token=",
+        // 禁用总览快照缓存与后台预热：每用例重建库，共享快照会跨用例串味
+        "refine-loop.ops.overview-cache-ttl-seconds=0"
 })
 @AutoConfigureMockMvc
 class OpsApiIntegrationTest {

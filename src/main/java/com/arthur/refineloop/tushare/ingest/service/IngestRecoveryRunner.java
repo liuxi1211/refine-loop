@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -14,8 +15,12 @@ import org.springframework.stereotype.Component;
  * <p>依赖方向：仅依赖同域 {@link IngestLogService}。单表异步队列不持久化，JVM 重启后不能假装仍在运行；
  * 必须在 Web 请求与新编排开始前完成状态收敛，避免永久 RUNNING 与质量门死锁。
  * 不变量：只处理 RUNNING/PENDING，不改写 SUCCESS/FAILED/SKIPPED 的历史证据。
+ *
+ * <p>{@code ingest.recovery.enabled=false} 可关闭（默认开启）。用途：连着生产库运行的
+ * 集成测试必须禁用本恢复器，否则会把常驻进程正在 RUNNING 的作业误标为中断。
  */
 @Component
+@ConditionalOnProperty(name = "ingest.recovery.enabled", havingValue = "true", matchIfMissing = true)
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class IngestRecoveryRunner implements ApplicationRunner {
 

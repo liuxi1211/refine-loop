@@ -195,6 +195,51 @@ public class IngestTableWriter {
 
     // ------------------------------------------------------------------ 校验
 
+    /**
+     * 按注册表 writeMode 写入一批行，返回写入行数；空行集直接返回 0。
+     *
+     * <p>FULL_REPLACE 分支会整表替换，仅限维表类全量语义；增量/回填流程应保证只有
+     * 注册表声明 FULL_REPLACE 的表才会走到该分支。
+     */
+    public int writeByMode(TableDef def, List<Map<String, Object>> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return 0;
+        }
+        return switch (def.writeMode()) {
+            case UPSERT -> writeUpsert(def, rows);
+            case BLOCK_DELETE_INSERT -> writeBlockDelete(def, rows);
+            case FULL_REPLACE -> replaceAll(def, rows);
+        };
+    }
+
+    /** 整块先删后插：按幂等键把行分组，每组删除同键旧块后插入。 */
+    private int writeBlockDelete(TableDef def, List<Map<String, Object>> rows) {
+        List<String> keys = def.idempotencyKeys();
+        Map<List<Object>, List<Map<String, Object>>> groups = new java.util.LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            List<Object> keyValues = new ArrayList<>(keys.size());
+            boolean missing = false;
+            for (String key : keys) {
+                Object value = row.get(key);
+                if (value == null || String.valueOf(value).isBlank()) {
+                    missing = true;
+                    break;
+                }
+                keyValues.add(value);
+            }
+            if (missing) {
+                throw new IllegalArgumentException("整块删插行缺少幂等键，拒绝静默丢行：table="
+                        + def.tableName() + " keys=" + keys + " row=" + row);
+            }
+            groups.computeIfAbsent(keyValues, k -> new ArrayList<>()).add(row);
+        }
+        int written = 0;
+        for (List<Map<String, Object>> block : groups.values()) {
+            written += deleteAndInsertBlock(def, keys, block);
+        }
+        return written;
+    }
+
     private List<Map<String, Object>> validateRows(TableDef def, List<Map<String, Object>> rows,
                                                    List<String> keys) {
         if (rows == null || rows.isEmpty()) {

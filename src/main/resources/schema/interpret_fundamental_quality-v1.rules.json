@@ -1,0 +1,4 @@
+{
+  "description": "interpret_fundamental_quality v1 的单元特有 L3 规则（空集：增长质量三问的档位纪律由 prompt 与 Schema 覆盖；M1 无已注册的 JudgmentRule 实现，主判断特有规则属 T15 单元9）。新增规则只加实现与 id，不改校验链。",
+  "rules": []
+}

@@ -171,6 +171,18 @@ class T11ClosureChainIntegrationTest {
         assertThat(countRows("judgment_unit_ref")).isEqualTo(2);
         assertThat(countRows("llm_usage")).isEqualTo(1);
 
+        // 溯源钉死（联调记录 §5.3-2）：compute 单元 ref 的 fact_id 必须非空，
+        // 且能 JOIN 回本次 run 的真实事实行（回归：UnitFactMapper.COLUMNS 漏 id 曾静默落 NULL）。
+        Long computeFactId = jdbc.queryForObject(
+                "SELECT fact_id FROM judgment_unit_ref WHERE judgment_id = ? AND unit_id = ?",
+                Long.class, archived.judgmentId(), "calc_valuation_percentile");
+        assertThat(computeFactId).isNotNull();
+        Long joined = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM unit_fact f JOIN judgment_unit_ref r ON r.fact_id = f.id "
+                        + "WHERE r.judgment_id = ? AND f.run_id = ? AND f.ts_code = ?",
+                Long.class, archived.judgmentId(), RUN_ID, top.tsCode());
+        assertThat(joined).isEqualTo(1L);
+
         assertJudgmentPayloadComplete(archived, top);
         assertReportNumbersTraceable(interpreted.reportMd(), archived);
         assertLlmUsageRecorded();

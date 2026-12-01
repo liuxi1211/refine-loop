@@ -46,7 +46,8 @@ tushare:
       hk_hold: 180
       margin: 180
       margin_detail: 180
-      stk_holdertrade: 180
+      # 官方 100 次/分钟（40203 报错实证），留 10% 余量 = 90
+      stk_holdertrade: 90
       stk_holdernumber: 180
       fina_audit: 180
       fina_mainbz: 180

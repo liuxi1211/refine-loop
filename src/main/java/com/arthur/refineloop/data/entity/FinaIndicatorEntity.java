@@ -32,4 +32,10 @@ public class FinaIndicatorEntity {
 
     /** 扣非净利润同比增长（%）。 */
     private BigDecimal dtNetprofitYoy;
+
+    /** 毛利率（%）——{@code interpret_fundamental_quality} 的毛利趋势口径，其余调用方不映射（恒为 null）。 */
+    private BigDecimal grossprofitMargin;
+
+    /** 资产负债率（%）——{@code interpret_fundamental_quality} 的杠杆风险口径，其余调用方不映射（恒为 null）。 */
+    private BigDecimal debtToAssets;
 }

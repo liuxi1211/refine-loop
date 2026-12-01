@@ -82,7 +82,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @Slf4j
 @EnabledIfSystemProperty(named = "t11.live", matches = "true")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK,
-        properties = {"tushare.token=", "llm.smoke-on-startup=false"})
+        properties = {"tushare.token=", "llm.smoke-on-startup=false",
+                // 本 IT 可能连着生产库跑（回填进行中）：必须禁用启动恢复器，
+                // 否则会把后端进程正在 RUNNING 的接入作业误标为「服务重启中断」。
+                "ingest.recovery.enabled=false"})
 @Import(T11LiveClosureIT.ProbeConfig.class)
 class T11LiveClosureIT {
 
@@ -134,9 +137,14 @@ class T11LiveClosureIT {
         String runId = "T11-LIVE-" + tradeDate;
         BatchFactResult batch = computeUnit.computeBatch(new FactContext(tradeDate, runId),
                 StockPool.of("UNIVERSE", pool));
+        // saveAll 返回「本次新插入行数」：同 runId 重跑且事实一致时为 0（幂等跳过），
+        // 因此改核验 run 内持久化总数，兼容同日重复执行真机联调。
         int saved = factStore.saveAll(runId, tradeDate, batch.facts());
-        log.info("[t11-live] tradeDate={} pool={} facts={} saved={}", tradeDate, pool.size(), batch.size(), saved);
-        assertThat(saved).isEqualTo(batch.size());
+        int persisted = factStore.findByUnit(runId, ValuationFactSchema.UNIT_ID,
+                ValuationFactSchema.VERSION, tradeDate).size();
+        log.info("[t11-live] tradeDate={} pool={} facts={} savedNow={} persisted={}",
+                tradeDate, pool.size(), batch.size(), saved, persisted);
+        assertThat(persisted).as("run 内估值事实总数").isEqualTo(batch.size());
 
         List<FactResult> candidates = batch.facts().stream()
                 .filter(fact -> fact.dataStatus() == com.arthur.refineloop.capability.spi.FactDataStatus.COMPLETE)

@@ -30,4 +30,16 @@ public interface StockBasicMapper {
             + "ORDER BY ts_code"
             + "</script>")
     List<StockBasicEntity> selectByCodes(@Param("tsCodes") List<String> tsCodes);
+
+    /**
+     * 单标的完整画像（name/industry/area/market/list_date/list_status）。
+     *
+     * <p>服务于 {@code interpret_business_overview}（单标的解读）：批量版 {@link #selectByCodes}
+     * 只取 ST 识别与上市天数所需的最窄列，画像列按需独立成方法，避免宽查询进入批量热路径。
+     *
+     * @return 画像行；代码不存在返回 null
+     */
+    @Select("SELECT ts_code, name, area, industry, market, list_status, list_date "
+            + "FROM stock_basic WHERE ts_code = #{tsCode}")
+    StockBasicEntity selectProfile(@Param("tsCode") String tsCode);
 }

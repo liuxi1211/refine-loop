@@ -113,6 +113,9 @@ public final class SchemaTestSupport {
             FinaAuditMapper.class, PledgeStatMapper.class, ShareFloatMapper.class,
             StkHolderNumberMapper.class, StockBasicMapper.class,
             ForecastMapper.class, ExpressMapper.class,
+            com.arthur.refineloop.data.mapper.FinaMainbzMapper.class,
+            com.arthur.refineloop.data.mapper.StockNamechangeMapper.class,
+            com.arthur.refineloop.data.mapper.BalancesheetMapper.class,
             JudgmentMapper.class, JudgmentUnitRefMapper.class,
             PipelineRunMapper.class, PipelineRunItemMapper.class, PipelineTriggerMapper.class,
             ReportMapper.class, PipelineReadinessMapper.class);

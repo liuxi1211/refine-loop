@@ -10,6 +10,9 @@ import com.arthur.refineloop.tushare.ingest.service.IngestLogQueryService;
 import com.arthur.refineloop.tushare.ingest.service.SysConfigService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
@@ -26,6 +29,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Step6 tables 模块的只读服务：41 表总览 / 单表详情 / 数据预览 / 行数与最新日期统计 /
@@ -38,7 +43,9 @@ import java.util.Optional;
  * <ul>
  *   <li>表/列白名单全部来自 {@link TushareTableRegistry}，动态拼进 SQL 的标识符均来自注册表；</li>
  *   <li>行数统计用精确 {@code SELECT COUNT(*)}（SQLite 无 information_schema 行数统计），
- *       {@code rowCountApprox} 恒为 false；列元数据用 {@code PRAGMA table_info}；</li>
+ *       {@code rowCountApprox} 恒为 false；列元数据用 {@code PRAGMA table_info}；总览口径的
+ *       逐表 COUNT/MAX 属重查询（9.5 GB 库全量 ~30s），由 60s 快照缓存兜住（见 {@link #overview(boolean)}）；
+ *       单表详情仍走实时查询；</li>
  *   <li>健康度：{@code err}=最近作业 FAILED；{@code idle}=每日增量关闭；{@code none}=无数据；
  *       {@code lag}=lagDays&gt;7；其余 {@code ok}。</li>
  * </ul>
@@ -60,6 +67,19 @@ public class TableOpsService {
     private static final int KEY_MODE_EXTRA_COLUMNS = 8;
     /** 近 N 日落库行数点数量。 */
     private static final int RECENT_LOAD_DAYS = 10;
+    /**
+     * 总览快照缓存 TTL（秒），可经 {@code refine-loop.ops.overview-cache-ttl-seconds} 覆盖。
+     * 24+ 表逐个 COUNT(*)/MAX() 全表扫描在 9.5 GB 库上单次重查询 ~30s，监控页无需每次实时计算；
+     * ingest 落库后最多 TTL 自动追平，开关切换会立即失效缓存。{@code 0} 表示禁用缓存与预热
+     * （集成测试用：每用例重置数据库，共享快照会跨用例串味）。
+     */
+    private final long overviewTtlSeconds;
+
+    /** 总览快照：计算完成时间 + 结果（不可变，读路径无锁）。 */
+    private record OverviewSnapshot(LocalDateTime computedAt, OpsViews.TablesOverview overview) {
+    }
+
+    private final AtomicReference<OverviewSnapshot> overviewSnapshot = new AtomicReference<>();
 
     private final TushareTableMapper tushareTableMapper;
     private final Clock clock;
@@ -68,17 +88,133 @@ public class TableOpsService {
 
     public TableOpsService(TushareTableMapper tushareTableMapper, Clock clock,
                            SysConfigService sysConfigService,
-                           IngestLogQueryService ingestLogQueryService) {
+                           IngestLogQueryService ingestLogQueryService,
+                           @Value("${refine-loop.ops.overview-cache-ttl-seconds:60}") long overviewTtlSeconds) {
         this.tushareTableMapper = tushareTableMapper;
         this.clock = clock;
         this.sysConfigService = sysConfigService;
         this.ingestLogQueryService = ingestLogQueryService;
+        this.overviewTtlSeconds = overviewTtlSeconds;
     }
 
     // ================================================================ 总览
 
-    /** GET /api/ops/tables：41 表元数据 + 健康度汇总。 */
+    /** GET /api/ops/tables：41 表元数据 + 健康度汇总（60s 内存快照缓存）。 */
     public OpsViews.TablesOverview overview() {
+        return overview(false);
+    }
+
+    /**
+     * 总览查询（快照缓存 + stale-while-revalidate）。
+     *
+     * <p>逐表 {@code COUNT(*)}/{@code MAX()} 是全表扫描重查询（大表单条 1~2s，全量 ~30s），因此：
+     * <ul>
+     *   <li>TTL 内命中 → 直接返回快照；</li>
+     *   <li>过期但有旧快照 → 立即返回旧快照，同时后台异步重算（下次访问拿到新值），
+     *       用户请求永远不被重查询阻塞；</li>
+     *   <li>冷缓存（后端重启后首次访问）→ 同步重算一次，此后始终走快照；</li>
+     *   <li>{@code refresh=true} 强制同步重算（前端「刷新统计」按钮用，超时已放宽）。</li>
+     * </ul>
+     * 并发由 {@code synchronized} 串行重算（双重检查，后到者复用前者刚算好的快照）；
+     * 后台重算用原子标志去重，避免重复排队。
+     */
+    public OpsViews.TablesOverview overview(boolean refresh) {
+        if (!refresh && overviewTtlSeconds > 0) {
+            OverviewSnapshot cached = overviewSnapshot.get();
+            if (cached == null) {
+                return recompute(); // 冷缓存：同步算一次
+            }
+            if (isFresh(cached)) {
+                return cached.overview();
+            }
+            // 过期：立即返回旧快照（数据新鲜度 ≥ 请求时刻仍可见），后台异步刷新
+            triggerBackgroundRefresh();
+            return cached.overview();
+        }
+        return recompute();
+    }
+
+    /** 同步重算快照（双重检查：进锁后若已有新快照则复用，避免并发重复计算）。 */
+    private OpsViews.TablesOverview recompute() {
+        synchronized (this) {
+            if (overviewTtlSeconds > 0) {
+                OverviewSnapshot cached = overviewSnapshot.get();
+                if (cached != null && isFresh(cached)) {
+                    return cached.overview();
+                }
+            }
+            OpsViews.TablesOverview overview = computeOverview();
+            if (overviewTtlSeconds > 0) {
+                overviewSnapshot.set(new OverviewSnapshot(LocalDateTime.now(clock), overview));
+            }
+            return overview;
+        }
+    }
+
+    private boolean isFresh(OverviewSnapshot snapshot) {
+        return snapshot.computedAt().isAfter(LocalDateTime.now(clock).minusSeconds(overviewTtlSeconds));
+    }
+
+    /**
+     * 后台异步重算去重标志：同一时刻至多一个刷新线程在跑/排队。
+     */
+    private final AtomicBoolean backgroundRefreshQueued = new AtomicBoolean(false);
+
+    private void triggerBackgroundRefresh() {
+        if (!backgroundRefreshQueued.compareAndSet(false, true)) {
+            return; // 已有刷新在跑
+        }
+        Thread.ofVirtual().name("ops-overview-refresh").start(() -> {
+            try {
+                recompute();
+            } catch (Exception e) {
+                log.warn("总览快照后台重算失败（下个请求会重试）：{}", e.getMessage());
+            } finally {
+                backgroundRefreshQueued.set(false);
+            }
+        });
+    }
+
+    /**
+     * 启动成功后异步预热总览快照（虚拟线程，完全不阻塞应用启动）。
+     *
+     * <p>动机：重启后用户过一会儿才打开总览页时，快照已就绪、页面毫秒级打开；
+     * 若用户重启后立刻打开页面，命中冷缓存会同步等待 ~30s 重算——但这个等待
+     * 发生在后台预热进行中，且比「页面打开后再手动等数据刷新」体验更好。
+     * 失败仅记日志，不影响启动；TTL=0（测试场景）时跳过。
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void prewarmOverviewCache() {
+        if (overviewTtlSeconds <= 0) {
+            return;
+        }
+        Thread.ofVirtual().name("ops-overview-prewarm").start(() -> {
+            try {
+                recompute();
+            } catch (Exception e) {
+                log.warn("总览快照启动预热失败（下个请求会重试）：{}", e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * 只读当前快照的表健康度汇总（供 stats/today 渐进渲染用），不触发任何重计算。
+     * 过期快照也返回（过期后首个总览请求会触发后台刷新，快照会自动追平）；
+     * 无快照时缓存启用场景返回 null（前端渲染「—」，由 /api/ops/tables 路径异步填充），
+     * 缓存禁用（TTL=0，测试场景）时直接实时计算保证数据始终可得。
+     */
+    public OpsViews.TablesSummary cachedOverviewSummary() {
+        OverviewSnapshot cached = overviewSnapshot.get();
+        if (cached != null) {
+            return cached.overview().summary();
+        }
+        if (overviewTtlSeconds <= 0) {
+            return overview().summary();
+        }
+        return null;
+    }
+
+    private OpsViews.TablesOverview computeOverview() {
         int healthy = 0;
         int lag = 0;
         int error = 0;
@@ -223,8 +359,9 @@ public class TableOpsService {
      * 行数统计：SQLite 无 {@code information_schema} 且不维护行数统计表，统一用精确
      * {@code SELECT COUNT(*)}（{@code rowCountApprox=false}）。
      *
-     * <p>说明：`sqlite_master` 不含行数；`dbstat` 虚拟表可估页数但默认未编译进来，
-     * 且对本项目规模（百万级行情表）COUNT(*) 走主键/索引扫描足够快，运维台按需刷新即可。
+     * <p>说明：`sqlite_master` 不含行数；`dbstat` 虚拟表可估页数但默认未编译进来。
+     * 百万级行情表的 COUNT(*) 是秒级全表扫描——总览口径的逐表统计靠 60s 快照缓存兜住，
+     * 单表详情/抽屉场景按需实时查询。
      */
     private RowCount rowCount(String table) {
         return new RowCount(tushareTableMapper.countAll(table), false);
@@ -313,6 +450,8 @@ public class TableOpsService {
         sysConfigService.set(SysConfigService.DAILY_TOGGLE_PREFIX + def.tableName(),
                 String.valueOf(enabled), remark);
         boolean effective = sysConfigService.dailyEnabled(def.tableName(), def.dailyEnabledByDefault());
+        // 开关直接影响健康度（idle/ok），立即失效总览快照避免 60s 内展示旧状态
+        overviewSnapshot.set(null);
         return new OpsViews.DailyToggleResult(def.tableName(), effective);
     }
 

@@ -10,10 +10,20 @@ import type {
 
 export interface OverviewOptions {
   silent?: boolean
+  /** true 时后端强制重算总览快照（逐表 COUNT/MAX 全表扫描，~30s，需配合更长超时） */
+  refresh?: boolean
+  /** 覆盖默认请求超时（强制重算时应给 90s） */
+  timeoutMs?: number
 }
 
 export function fetchTables(options: OverviewOptions = {}): Promise<TablesOverview> {
-  return get<TablesOverview>('/api/ops/tables', undefined, { silent: options.silent })
+  return get<TablesOverview>(
+    '/api/ops/tables',
+    options.refresh ? { refresh: true } : undefined,
+    // 默认 90s：后端冷缓存（重启后首次访问）会同步执行 ~30s 全表扫描重查询；
+    // 之后命中快照毫秒级返回，过期快照立即返回旧值并后台刷新，不再阻塞请求
+    { silent: options.silent, timeoutMs: options.timeoutMs ?? 90_000 }
+  )
 }
 
 export function fetchTableDetail(table: string, options: OverviewOptions = {}): Promise<TableDetail> {

@@ -18,7 +18,9 @@ import java.util.List;
 @Mapper
 public interface UnitFactMapper extends BaseMapper<UnitFactEntity> {
 
-    String COLUMNS = "run_id, unit_id, unit_version, schema_version, ts_code, trade_date, "
+    // id 必须在列清单里：judgment 溯源（JudgmentArchiveContextResolver.resolveFactId）
+    // 靠 selectByKey 的 id 把「判断 → 事实行」钉死；漏掉会让 fact_id 静默落 NULL。
+    String COLUMNS = "id, run_id, unit_id, unit_version, schema_version, ts_code, trade_date, "
             + "payload, data_status, notes, created_at";
 
     @Insert("INSERT INTO unit_fact (run_id, unit_id, unit_version, schema_version, ts_code, trade_date,"

@@ -48,7 +48,8 @@ class OpsTablesControllerTest {
         IngestLogService logService = new IngestLogService(SchemaTestSupport.mapper(jdbc, IngestLogMapper.class), clock);
         sysConfigService = new SysConfigService(SchemaTestSupport.mapper(jdbc, SysConfigMapper.class), clock);
         TableOpsService tableOpsService = new TableOpsService(
-                SchemaTestSupport.mapper(jdbc, TushareTableMapper.class), clock, sysConfigService, logService);
+                SchemaTestSupport.mapper(jdbc, TushareTableMapper.class), clock, sysConfigService, logService,
+                0);
         facade = new OpsTestSupport.FakeIngestFacade();
         mockMvc = OpsTestSupport.mockMvc(
                 new TablesController(tableOpsService, new IngestOpsService(facade, logService)));

@@ -1,6 +1,7 @@
 package com.arthur.refineloop.tushare.ingest.service;
 
 import com.arthur.refineloop.tushare.ingest.model.TableDef;
+import com.arthur.refineloop.tushare.ingest.model.IngestJobType;
 import com.arthur.refineloop.tushare.ingest.dto.IngestJobResult;
 import com.arthur.refineloop.tushare.ingest.dto.OrchestrationProgress;
 import com.arthur.refineloop.tushare.ingest.registry.TushareTableRegistry;
@@ -56,7 +57,7 @@ public class IngestCommandLineRunner implements ApplicationRunner {
                     continue;
                 }
                 String runId = "CLI" + System.currentTimeMillis();
-                IngestJobResult result = jobService.runJob(def, IngestJobService.JOB_BACKFILL, null, null, runId);
+                IngestJobResult result = jobService.runJob(def, IngestJobType.BACKFILL, null, null, runId);
                 log.info("CLI: 表 {} 回填结束 status={} fetched={} written={}", table, result.status(),
                         result.rowsFetched(), result.rowsWritten());
             }
@@ -72,8 +73,8 @@ public class IngestCommandLineRunner implements ApplicationRunner {
                 log.error("CLI: 未知数据表 {}", table);
                 return;
             }
-            String jobType = mode != null && mode.equalsIgnoreCase("full")
-                    ? IngestJobService.JOB_FULL : IngestJobService.JOB_INCR;
+            IngestJobType jobType = mode != null && mode.equalsIgnoreCase("full")
+                    ? IngestJobType.FULL : IngestJobType.INCR;
             log.info("CLI: 单表接入 table={} jobType={} start={} end={}", table, jobType, start, end);
             IngestJobResult result = jobService.runJob(def, jobType, start, end, "CLI" + System.currentTimeMillis());
             log.info("CLI: 表 {} 作业结束 status={} fetched={} written={}", table, result.status(),

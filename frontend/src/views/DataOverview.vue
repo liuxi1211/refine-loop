@@ -45,7 +45,10 @@ const lagCount = computed(() => summary.value?.lag ?? summaryTables.value?.lag ?
 const errorCount = computed(() => summary.value?.error ?? summaryTables.value?.error ?? 0)
 const idleCount = computed(() => summary.value?.idle ?? summaryTables.value?.idle ?? 0)
 
-const statsLoading = computed(() => (tables.loading && !tables.loaded) || (stats.loading && !today.value))
+const statsLoading = computed(() => stats.loading && !today.value)
+/** 表健康度汇总是否已就绪（来自总览快照：summary 或 today.tables 任一到位） */
+const summaryReady = computed(() => summary.value != null || summaryTables.value != null)
+const healthyValue = computed(() => (summaryReady.value ? String(healthyCount.value) : '—'))
 
 const jobsValue = computed(() => (today.value?.jobs ? formatInt(today.value.jobs.total) : '—'))
 const callsValue = computed(() => (today.value ? formatInt(today.value.tushareCallsToday) : '—'))
@@ -69,7 +72,8 @@ function lagCell(item: TableMeta) {
 }
 
 async function refresh() {
-  await Promise.all([tables.fetchOverview(), stats.fetchToday()])
+  // 强制重算总览快照（后端缓存 60s，普通请求只会拿到快照；重查询 ~30s，前端超时已放宽）
+  await Promise.all([tables.fetchOverview({ force: true }), stats.fetchToday()])
   if (!tables.error) ui.pushToast('ok', '已刷新：行数与最新日期重查询完成')
 }
 
@@ -149,11 +153,14 @@ watch(
       </div>
 
       <div class="stats">
-        <StatCard label="表健康度" :value="String(healthyCount)" :unit="` / ${totalTables}`" :loading="statsLoading" icon="▦">
-          <b class="txt-ok">{{ healthyCount }} 健康</b> ·
-          <b class="txt-warn">{{ lagCount }} 滞后</b> ·
-          <b class="txt-err">{{ errorCount }} 失败</b> ·
-          <b class="txt-dim">{{ idleCount }} 停用</b>
+        <StatCard label="表健康度" :value="healthyValue" :unit="summaryReady ? ` / ${totalTables}` : ''" :loading="statsLoading && !summaryReady" icon="▦">
+          <template v-if="summaryReady">
+            <b class="txt-ok">{{ healthyCount }} 健康</b> ·
+            <b class="txt-warn">{{ lagCount }} 滞后</b> ·
+            <b class="txt-err">{{ errorCount }} 失败</b> ·
+            <b class="txt-dim">{{ idleCount }} 停用</b>
+          </template>
+          <template v-else>行数统计重查询中 · 由表清单加载后填充</template>
         </StatCard>
         <StatCard label="今日作业" :value="jobsValue" unit="次" tone="green" :loading="statsLoading" icon="⟳">
           <template v-if="today?.jobs">

@@ -39,10 +39,11 @@ public class TablesController {
         this.ingestOpsService = ingestOpsService;
     }
 
-    /** GET /api/ops/tables：41 表元数据 + 健康度汇总。 */
+    /** GET /api/ops/tables：41 表元数据 + 健康度汇总（60s 快照缓存；refresh=true 强制重算，耗时 ~30s）。 */
     @GetMapping
-    public Result<OpsViews.TablesOverview> list() {
-        return Result.ok(tableOpsService.overview());
+    public Result<OpsViews.TablesOverview> list(
+            @RequestParam(required = false, defaultValue = "false") boolean refresh) {
+        return Result.ok(tableOpsService.overview(refresh));
     }
 
     /** GET /api/ops/tables/{table}：抽屉详情。 */
